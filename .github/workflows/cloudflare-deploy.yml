@@ -1,0 +1,53 @@
+name: Deploy Shivaji College ERP Pro to Cloudflare Pages
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  verify-and-deploy:
+    name: Typecheck, Audit & Deploy to Cloudflare Pages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run TypeScript Strict Typecheck
+        run: npm run lint
+
+      - name: Run 200-Point ERP & Governance Acceptance Suite
+        env:
+          ERP_TEST_MODE: 'true'
+        run: npx tsx tests/studentPortalAcceptance.test.ts
+
+      - name: Build Production Bundle (Vite + Cloudflare SPA Assets)
+        run: npm run build
+
+      - name: Deploy to Cloudflare Pages + Edge Functions
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=shivaji-college-erp-pro
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

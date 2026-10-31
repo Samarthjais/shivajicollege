@@ -71,6 +71,7 @@ import {
   stageNonCriticalOpenBugsForBatch,
   synthesizeDeterministicBatchPatches,
 } from './src/services/codebaseHealthScannerService';
+import { buildCloudflareReadinessReport } from './src/services/cloudflareDeployService';
 import { computeDeterministicHashHex } from './src/utils/auditLogger';
 
 dotenv.config();
@@ -185,10 +186,26 @@ async function startServer(options?: { testMode?: boolean }) {
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
+    res.setHeader('X-ERP-Edge-Runtime', 'Node-Express / Cloudflare-Edge-Compatible');
     res.json({
       status: 'ok',
       service: 'Shivaji College (University of Delhi) ERP Pro',
+      runtime: 'ai-studio-node-express',
       port: PORT,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/cloudflare/readiness', (_req, res) => {
+    res.setHeader('X-ERP-Edge-Runtime', 'Node-Express / Cloudflare-Edge-Compatible');
+    const report = buildCloudflareReadinessReport({
+      detectedRuntime: 'ai-studio-node-express',
+      edgeColo: 'ASIA-EAST1 (AI Studio Cloud Run + Cloudflare Ready)',
+      geminiEdgeMode: 'GOOGLE_GENAI_SDK',
+    });
+    res.json({
+      success: true,
+      report,
       timestamp: new Date().toISOString(),
     });
   });

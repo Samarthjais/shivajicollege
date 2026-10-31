@@ -1,0 +1,21 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "shivaji-college-erp-pro"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ERP_ENV = "cloudflare-pages-edge"
+INSTITUTION_NAME = "Shivaji College (University of Delhi)"
+INSTITUTION_CODE = "DU-SHIVAJI-065"
+NAAC_GRADE = "A+ (CGPA 3.42)"
+NIRF_RANK = "18"
+FIRESTORE_DATABASE_ID = "ai-studio-shivajicollegeer-2f1060ed-2329-413f-80bb-8ece045b49b0"
+
+[env.production.vars]
+ERP_ENV = "cloudflare-pages-production"
+NODE_ENV = "production"
+
+[env.preview.vars]
+ERP_ENV = "cloudflare-pages-preview"
+NODE_ENV = "development"

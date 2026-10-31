@@ -1,75 +1,65 @@
-# Implementation Plan: Transactional AI 'Batch Remediate' in Codebase Health & Bug Scanner
+# Cloudflare Pages & Edge API Deployment Architecture Plan
 
-## 1. Overview & Objectives
-We will implement a transactional **Batch Remediate** workflow inside the Governance Module's **Codebase Health & Bug Scanner** (`src/components/governance/CodebaseHealthScanner.tsx`). This feature uses the server-side Gemini API (`@google/genai` with `gemini-3.8-flash`) to automatically synthesize, preview, verify, and atomically apply fixes for all identified non-critical (`high`, `medium`, and `low` severity) open bugs in a single transactional step—complete with automatic probe verification, rollback-on-failure protection, SHA-256 cryptographic transaction logging, Security Audit Timeline synchronization, and one-click post-commit rollback.
+## 1. Architectural Vision & Compatibility Goals
 
----
+This plan equips **Shivaji College (University of Delhi) ERP Pro** to deploy cleanly to **Cloudflare Pages with Edge API Functions** while preserving 100% compatibility with the Google AI Studio Build Node.js development/preview runtime (`npm run dev` on port 3000 via `tsx server.ts` and `npm run build` via `vite build`).
 
-## 2. Core Capabilities & User Decisions Incorporated
-
-1. **Non-Critical Scope (`high`, `medium`, `low` Severity)**:
-   - Targets all open findings (`status === 'OPEN_DETECTED'`) whose severity is non-critical (`high`, `medium`, or `low`), while explicitly isolating `critical` findings for manual/elevated review.
-   - Users can also quickly stage or simulate multiple non-critical open bugs in the scanner if all current non-critical items are already resolved, ensuring the Batch Remediate workflow can be tested live at any time.
-
-2. **Server-Side AI Patch Synthesis (`/api/governance/batch-remediate`)**:
-   - Adds a dedicated Express route in `server.ts` using `@google/genai` (`gemini-3.8-flash`) with structured JSON output (`responseMimeType: "application/json"` and `responseSchema`).
-   - Accepts the batch of open non-critical `CodebaseBugFinding` records and generates a cohesive transactional remediation plan containing:
-     - Synthesized `fixedCodeSnippet` and `remediationSummary` for each finding.
-     - Root-cause analysis and verification assertion details.
-     - Overall batch risk assessment and atomic transaction manifest.
-   - Includes a deterministic, high-precision fallback synthesizer when running in offline/automated test environments where `GEMINI_API_KEY` is not set.
-
-3. **Transactional Execution & Pre-Commit Review Modal**:
-   - Clicking **Batch Remediate (N Non-Critical)** opens a clean, high-density **Transactional Batch Remediation Drawer/Modal** that:
-     - Requests AI patch generation from `/api/governance/batch-remediate`.
-     - Displays the synthesized unified diff (`vulnerableCodeSnippet` vs. AI-generated `fixedCodeSnippet`) and verification probe for each non-critical finding in the transaction.
-     - Allows the operator to inspect every patch before clicking **Execute Atomic Commit & Verify**.
-
-4. **Transactional Safeguards, Audit Trail & Rollback**:
-   - **Pre-Commit Snapshot**: Captures a deep snapshot of all findings and Security Audit Timeline incidents prior to applying the batch.
-   - **Verification Probes & Automatic Rollback on Failure**: Executes the live runtime verification probe for every finding in the batch (`runAllCodebaseHealthProbes` / finding-level probes). If any probe fails (or if a failure simulation toggle is enabled for testing rollback resilience), the entire transaction automatically aborts and restores the pre-commit snapshot without partial mutations.
-   - **Cryptographic SHA-256 Transaction Log**: Computes a deterministic SHA-256 digest over the transaction ID, actor metadata, timestamp, and all remediated finding IDs + code diffs, recording both a batch ledger record and a Governance Audit Trail log entry (`BATCH_REMEDIATE_NON_CRITICAL_COMMIT`).
-   - **Security Audit Timeline Synchronization**: Automatically upserts or updates every remediated finding in the Security Audit Timeline (`SecurityAuditIncident[]`) with resolution timestamps, actor attribution, AI patch diffs, and SHA-256 verification hashes.
-   - **One-Click Transactional Rollback After Commit**: Stores the committed `BatchRemediationTransaction` snapshot so operators can click **Rollback Last Batch Transaction** at any time to atomically revert the batch findings back to `OPEN_DETECTED`, restore the Security Audit Timeline state, and log a `BATCH_REMEDIATE_TRANSACTION_ROLLBACK` audit event.
+### Dual-Runtime Architecture
+1. **Google AI Studio Build & Local Node Runtime (Unchanged)**:
+   - Continues running `tsx server.ts` on port `3000` with Express + Vite middleware in development and compiled static assets in production.
+2. **Cloudflare Pages + Pages Functions Edge Runtime (New)**:
+   - **Static Frontend Assets (`dist/`)**: Built by `vite build` with SPA fallback routing (`public/_redirects`) and institutional enterprise security headers (`public/_headers`) copied automatically into `dist/`.
+   - **Cloudflare Pages Functions (`functions/api/[[route]].ts`)**: A Web-Standard (`Request`/`Response` + Web Crypto SHA-256) catch-all Edge Function that handles all `/api/*` endpoints (`/api/health`, `/api/cloudflare/readiness`, `/api/student-portal/*`, `/api/attendance/*`, `/api/fees/*`, `/api/exams/*`, `/api/admin/*`, `/api/courses/*`, `/api/governance/codebase-scan`, `/api/governance/batch-remediate`, `/api/governance/batch-rollback`, and `/api/ai/assistant` via Gemini REST/Edge fetch) with zero Node-only binary dependencies.
+   - **Wrangler & CI/CD Tooling**: Includes `wrangler.toml`, `package.json` Cloudflare scripts (`cf:build`, `cf:preview`, `cf:deploy`, `cf:typecheck`), `.env.example` documentation for Cloudflare environment variables, and `.github/workflows/cloudflare-deploy.yml` for automated GitHub Actions deployments.
+   - **In-App Cloudflare Deployment Readiness & Edge Diagnostics Panel**: A dedicated interactive view inside the **Governance Module** (`cloudflare_deploy` sub-tab) that inspects runtime environment detection (AI Studio Cloud Run vs. Cloudflare Pages Edge vs. Local Node), verifies all Cloudflare deployment artifacts (`wrangler.toml`, `_redirects`, `_headers`, Edge Functions parity, Firebase Firestore binding, and Gemini API proxy status), runs live Edge endpoint latency/health probes, and provides copyable Wrangler CLI / GitHub Actions configuration snippets and downloadable deployment reports.
 
 ---
 
-## 3. Architecture & File Changes
+## 2. Planned Files & Codebase Additions
 
-### A. `metadata.json`
-- Verify/ensure `"majorCapabilities"` includes `"MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"`.
+### A. Cloudflare Configuration, Redirects, Headers & CI/CD
+1. **`/wrangler.toml`**:
+   - Configures Cloudflare Pages project name (`shivaji-college-erp-pro`), `pages_build_output_dir = "dist"`, `compatibility_date = "2025-02-01"`, and `compatibility_flags = ["nodejs_compat"]`.
+   - Defines non-secret `[vars]` defaults (`ERP_ENV = "cloudflare-pages"`, `INSTITUTION_CODE = "DU-SHIVAJI-065"`).
+2. **`/public/_redirects`**:
+   - Ensures Cloudflare Pages routes `/api/*` to Pages Functions and falls back all SPA client routes (`/* /index.html 200`) without 404s on deep links.
+3. **`/public/_headers`**:
+   - Configures security headers (`X-Frame-Options`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`) and immutable caching for hashed Vite `/assets/*` bundles.
+4. **`/.github/workflows/cloudflare-deploy.yml`**:
+   - Automated GitHub Actions workflow triggered on `main` pushes and pull requests: runs TypeScript type-checking (`npm run lint`), runs the ERP acceptance suite (`ERP_TEST_MODE=true npx tsx tests/studentPortalAcceptance.test.ts`), builds the production bundle (`npm run build`), and deploys to Cloudflare Pages via `cloudflare/wrangler-action@v3`.
+5. **`/.env.example` & `/package.json`**:
+   - Documents `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` in `.env.example`.
+   - Adds non-intrusive scripts (`"cf:build": "vite build"`, `"cf:preview": "npx wrangler pages dev dist"`, `"cf:deploy": "npm run build && npx wrangler pages deploy dist --project-name=shivaji-college-erp-pro"`) while keeping `"dev": "tsx server.ts"` and `"build": "vite build"` intact.
 
-### B. `server.ts`
-- Import `GoogleGenAI` and `Type` from `@google/genai`.
-- Add `POST /api/governance/batch-remediate`:
-  - Validates the incoming `findings` array (filtering/confirming non-critical severities: `high`, `medium`, `low`) and `actor` context.
-  - Invokes `ai.models.generateContent` with `model: 'gemini-3.8-flash'` and a strict `responseSchema` returning an array of synthesized patches (`findingId`, `remediationSummary`, `fixedCodeSnippet`, `verificationAssertion`, `estimatedImpact`) plus a `transactionSummary`.
-  - Computes a server-side SHA-256 manifest hash over the generated patch bundle and returns the structured JSON payload.
+### B. Edge-Compatible API Layer (`/functions/api/[[route]].ts`)
+- Implements a self-contained Cloudflare Pages Function (`onRequest`) using Web Standard `Request`, `Response`, `URL`, and `crypto.subtle.digest('SHA-256', ...)` so every backend API route in `/server.ts` works identically on Cloudflare's Edge network:
+  - `GET /api/health` & `GET /api/cloudflare/readiness` (returns runtime edge telemetry, region/colo metadata from `request.cf`, and artifact readiness checks).
+  - Full ERP domain endpoints (`/api/student-portal/*`, `/api/attendance/*`, `/api/fees/*`, `/api/exams/*`, `/api/admin/*`, `/api/courses/*`).
+  - Governance & Scanner endpoints (`/api/governance/codebase-scan`, `/api/governance/batch-remediate`, `/api/governance/batch-rollback`).
+  - `POST /api/ai/assistant` using `env.GEMINI_API_KEY` with Edge-safe Gemini REST API invocation and deterministic academic ERP fallback.
 
-### C. `src/services/codebaseHealthScannerService.ts`
-- Define types for the transactional batch engine:
-  - `BatchRemediationPatchItem`
-  - `BatchRemediationTransaction` (includes `transactionId`, `createdAt`, `actorId`, `actorName`, `status: 'COMMITTED' | 'ROLLED_BACK' | 'ABORTED_ON_PROBE_FAILURE'`, `sha256ManifestHash`, `patches`, `preCommitFindingsSnapshot`, `preCommitTimelineSnapshot`)
-- Implement helper functions:
-  - `getEligibleNonCriticalFindings(findings: CodebaseBugFinding[]): CodebaseBugFinding[]` (filters `status === 'OPEN_DETECTED'` and `severity !== 'critical'`).
-  - `generateBatchRemediationPlan(findings: CodebaseBugFinding[], actorName: string): Promise<{ transactionSummary: string; patches: BatchRemediationPatchItem[]; aiModelUsed: string }>` (calls `/api/governance/batch-remediate` with deterministic fallback).
-  - `executeTransactionalBatchRemediation(...)`: Runs atomic commit + verification probes for each patched finding, automatically rolls back to `preCommitFindingsSnapshot` if any probe fails, syncs resolved incidents to `SecurityAuditIncident[]`, and returns the finalized `BatchRemediationTransaction` with its SHA-256 hash.
-  - `rollbackBatchRemediationTransaction(...)`: Atomically restores `preCommitFindingsSnapshot` and `preCommitTimelineSnapshot` and marks the transaction as `'ROLLED_BACK'`.
-  - `stageSampleNonCriticalOpenBugs(findings: CodebaseBugFinding[]): CodebaseBugFinding[]`: Helper to reopen/stage 3 non-critical findings (`high`, `medium`, `low`) when 0 open non-critical bugs exist, enabling immediate live demonstration of the batch transaction.
+### C. Cloudflare Readiness Service & Governance UI Component
+1. **`/src/services/cloudflareDeployService.ts`**:
+   - Defines structured readiness checks across 6 deployment dimensions:
+     1. *Wrangler & Pages Build Config (`wrangler.toml` & `dist/` output)*
+     2. *SPA Routing & Asset Caching (`public/_redirects` & `public/_headers`)*
+     3. *Edge API Functions Parity (`functions/api/[[route]].ts` — 18 routes)*
+     4. *Web Crypto SHA-256 & Node Compatibility (`nodejs_compat`)*
+     5. *Firebase Firestore & Auth Cross-Origin Edge Readiness*
+     6. *GitHub Actions CI/CD & Secret Bindings (`GEMINI_API_KEY`)*
+   - Provides live Edge API probe execution (`probeCloudflareEdgeReadiness()`), Wrangler CLI command generator, and one-click export of the Cloudflare Deployment Readiness Dossier (PDF/CSV).
+2. **`/src/components/governance/CloudflareDeployPanel.tsx`** & **`/src/components/modules/GovernanceModule.tsx`**:
+   - Adds a **"Cloudflare Edge Deploy"** sub-tab in the Governance Module adhering to the SaaS & Dashboard design constitution (single-elevation hairline cards, tabular numerals `tabular-nums`, unboxed metadata with `·` separators, live interactive Edge Probe runner, route parity table, and copyable configuration artifacts).
+   - Adds matching `/api/cloudflare/readiness` route in `/server.ts` so both the local/Cloud Run server and Cloudflare Pages Functions respond with live readiness diagnostics.
 
-### D. `src/components/governance/CodebaseHealthScanner.tsx`
-- Add the **Batch Remediate** action button in the top scanner command bar:
-  - Displays count of open non-critical findings (e.g., `Batch Remediate (3 Non-Critical)`), or a quick `Stage Non-Critical Bugs` action when all non-critical findings are currently resolved.
-- Add the **Transactional Batch Remediation Modal** with:
-  - AI synthesis state indicator (`gemini-3.8-flash` patch generation).
-  - Side-by-side / unified diff inspection for every non-critical bug in the batch.
-  - Optional "Simulate Probe Failure (Test Auto-Rollback)" toggle to verify transactional atomicity.
-  - **Commit Atomic Batch** button that runs all verification probes, updates findings, syncs the Security Audit Timeline, and records the SHA-256 transaction receipt.
-- Add a **Recent Batch Transactions & Rollback Banner** showing the latest committed transaction ID, SHA-256 digest, number of remediated findings, and a **One-Click Transactional Rollback** button.
+---
 
-### E. `tests/studentPortalAcceptance.test.ts`
-- Add Suite 8 to verify:
-  - `getEligibleNonCriticalFindings` strictly includes `high`, `medium`, and `low` open findings and excludes `critical` findings.
-  - `executeTransactionalBatchRemediation` atomically remediates all eligible findings, runs verification probes, generates a valid 64-char SHA-256 transaction hash, and syncs to the Security Audit Timeline.
-  - Simulated probe failure triggers automatic transactional rollback with zero partial state mutation.
-  - `rollbackBatchRemediationTransaction` cleanly restores pre-commit findings and timeline state.
+## 3. Verification & Acceptance Testing
+
+1. **Automated Acceptance Suite (`/tests/studentPortalAcceptance.test.ts`)**:
+   - Add **Suite 9: Cloudflare Pages & Edge Functions Readiness Verification** testing:
+     - Presence and validity of `wrangler.toml`, `public/_redirects`, `public/_headers`, `.github/workflows/cloudflare-deploy.yml`, and `functions/api/[[route]].ts`.
+     - Direct invocation of the Cloudflare Pages Function `onRequest` handler with standard Web `Request` objects across `/api/health`, `/api/cloudflare/readiness`, `/api/student-portal/summary`, and `/api/governance/batch-remediate`.
+     - Verification of `/api/cloudflare/readiness` on the Express server.
+2. **Build & Type Verification**:
+   - Run `npm run lint` (`tsc --noEmit`) and `compile_applet` (`vite build`) to verify zero TypeScript errors and confirm `dist/_redirects` and `dist/_headers` are emitted into the production build output.

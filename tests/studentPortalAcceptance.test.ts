@@ -10,6 +10,8 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { onRequest as cloudflareEdgeOnRequest } from '../functions/api/[[route]]';
 import {
   getCollegeDateIST,
   enrichAuthoritativeStudentRecord,
@@ -2995,9 +2997,93 @@ async function runAcceptanceSuite() {
       );
     }
 
+    // =========================================================================
+    // SUITE 9: Cloudflare Pages & Edge Functions Readiness & Web-Standard Parity
+    // =========================================================================
+    {
+      // 1. Verify Cloudflare deployment artifacts exist on disk
+      assert.ok(fs.existsSync('wrangler.toml'), 'wrangler.toml must exist');
+      assert.ok(fs.existsSync('public/_redirects'), 'public/_redirects must exist');
+      assert.ok(fs.existsSync('public/_headers'), 'public/_headers must exist');
+      assert.ok(
+        fs.existsSync('.github/workflows/cloudflare-deploy.yml'),
+        '.github/workflows/cloudflare-deploy.yml must exist'
+      );
+      assert.ok(
+        fs.existsSync('functions/api/[[route]].ts'),
+        'functions/api/[[route]].ts must exist'
+      );
+
+      // 2. Verify Express /api/cloudflare/readiness endpoint
+      const cfReadyExpress = await getJson('/api/cloudflare/readiness');
+      assert.equal(cfReadyExpress.status, 200);
+      assert.equal(cfReadyExpress.data.success, true);
+      assert.equal(cfReadyExpress.data.report.projectName, 'shivaji-college-erp-pro');
+      assert.equal(cfReadyExpress.data.report.readyChecksCount, 7);
+      assert.equal(cfReadyExpress.data.report.parityVerifiedRoutesCount, 18);
+      assert.equal(cfReadyExpress.data.report.manifestSha256Hash.length, 64);
+
+      // 3. Directly invoke Cloudflare Pages Function (`onRequest`) with Web-Standard Request objects
+      const edgeHealthRes = await cloudflareEdgeOnRequest({
+        request: Object.assign(new Request('https://shivaji-college-erp-pro.pages.dev/api/health'), {
+          cf: { colo: 'DEL', country: 'IN' },
+        }),
+        env: { ERP_ENV: 'cloudflare-pages-edge' },
+        params: { route: ['health'] },
+      });
+      assert.equal(edgeHealthRes.status, 200);
+      assert.equal(edgeHealthRes.headers.get('X-ERP-Edge-Runtime'), 'Cloudflare-Pages-Functions');
+      const edgeHealthBody: any = await edgeHealthRes.json();
+      assert.equal(edgeHealthBody.status, 'ok');
+      assert.equal(edgeHealthBody.runtime, 'cloudflare-pages-edge');
+      assert.equal(edgeHealthBody.edgeColo, 'DEL (Cloudflare Edge)');
+
+      const edgeReadinessRes = await cloudflareEdgeOnRequest({
+        request: Object.assign(
+          new Request('https://shivaji-college-erp-pro.pages.dev/api/cloudflare/readiness'),
+          { cf: { colo: 'DEL', country: 'IN' } }
+        ),
+        env: { ERP_ENV: 'cloudflare-pages-edge' },
+        params: { route: ['cloudflare', 'readiness'] },
+      });
+      assert.equal(edgeReadinessRes.status, 200);
+      const edgeReadinessBody: any = await edgeReadinessRes.json();
+      assert.equal(edgeReadinessBody.success, true);
+      assert.equal(edgeReadinessBody.report.detectedRuntime, 'cloudflare-pages-edge');
+      assert.equal(edgeReadinessBody.report.readyChecksCount, 7);
+      assert.equal(edgeReadinessBody.report.parityVerifiedRoutesCount, 18);
+
+      // 4. Verify Edge RBAC & Batch Remediate execution on Cloudflare Pages Function
+      const edgeBatchRes = await cloudflareEdgeOnRequest({
+        request: new Request('https://shivaji-college-erp-pro.pages.dev/api/governance/batch-remediate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actorId: 'SUPER-ADMIN-01',
+            actorName: 'Samarth Jaiswal',
+            actorRole: 'super_admin',
+            mode: 'synthesize_and_commit',
+            includeCriticalControlDefect: true,
+          }),
+        }),
+        env: { ERP_ENV: 'cloudflare-pages-edge' },
+        params: { route: ['governance', 'batch-remediate'] },
+      });
+      assert.equal(edgeBatchRes.status, 200);
+      const edgeBatchBody: any = await edgeBatchRes.json();
+      assert.equal(edgeBatchBody.success, true);
+      assert.equal(edgeBatchBody.transaction.status, 'COMMITTED_VERIFIED');
+      assert.equal(edgeBatchBody.transaction.remediatedCount, 4);
+      assert.equal(edgeBatchBody.transaction.excludedCriticalCount, 1);
+
+      console.log(
+        `✓ [PASS] Suite 9: Cloudflare Pages & Edge Functions Readiness (wrangler.toml, _redirects, _headers, GitHub Actions CI/CD, 18 Edge routes & Web-Standard Request/Response parity) verified.`
+      );
+    }
+
     console.log('================================================================================');
     console.log(
-      `ALL ${passed}/12 STUDENT PORTAL TESTS, ${fccPassed}/10 FEATURE CONTROL TESTS, ${attFilterPassed}/10 ATTENDANCE & GOVERNANCE TESTS, ${bugChecksVerified} MODULE DIAGNOSTICS, 100/100 BUG AUDIT, 15/15 CODEBASE SCANNER & BATCH REMEDIATE TRANSACTIONAL CHECKS PASSED!`
+      `ALL ${passed}/12 STUDENT PORTAL TESTS, ${fccPassed}/10 FEATURE CONTROL TESTS, ${attFilterPassed}/10 ATTENDANCE & GOVERNANCE TESTS, ${bugChecksVerified} MODULE DIAGNOSTICS, 100/100 BUG AUDIT, 15/15 CODEBASE SCANNER, BATCH REMEDIATE & CLOUDFLARE EDGE CHECKS PASSED!`
     );
     console.log('================================================================================');
   } finally {

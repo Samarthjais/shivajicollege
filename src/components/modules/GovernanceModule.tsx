@@ -26,6 +26,7 @@ import {
   RefreshCw,
   Clock,
   Code2,
+  Globe,
 } from 'lucide-react';
 import { exportReportToCSV, exportReportToPDF } from '../../utils/reportExport';
 import {
@@ -39,6 +40,7 @@ import {
 } from '../../services/securityAuditTimelineService';
 import { SecurityAuditTimeline } from '../governance/SecurityAuditTimeline';
 import { CodebaseHealthScanner } from '../governance/CodebaseHealthScanner';
+import { CloudflareDeployPanel } from '../governance/CloudflareDeployPanel';
 
 type GovTab =
   | 'accreditation'
@@ -46,7 +48,8 @@ type GovTab =
   | 'exam_moderation'
   | 'bug_audit_100'
   | 'security_timeline'
-  | 'codebase_scanner';
+  | 'codebase_scanner'
+  | 'cloudflare_deploy';
 
 export const GovernanceModule: React.FC = () => {
   const {
@@ -75,7 +78,8 @@ export const GovernanceModule: React.FC = () => {
       activeModuleSubTab === 'exam_moderation' ||
       activeModuleSubTab === 'bug_audit_100' ||
       activeModuleSubTab === 'security_timeline' ||
-      activeModuleSubTab === 'codebase_scanner'
+      activeModuleSubTab === 'codebase_scanner' ||
+      activeModuleSubTab === 'cloudflare_deploy'
     ) {
       return activeModuleSubTab;
     }
@@ -93,7 +97,8 @@ export const GovernanceModule: React.FC = () => {
       activeModuleSubTab === 'exam_moderation' ||
       activeModuleSubTab === 'bug_audit_100' ||
       activeModuleSubTab === 'security_timeline' ||
-      activeModuleSubTab === 'codebase_scanner'
+      activeModuleSubTab === 'codebase_scanner' ||
+      activeModuleSubTab === 'cloudflare_deploy'
     ) {
       setActiveTabState(activeModuleSubTab);
     }
@@ -415,6 +420,7 @@ export const GovernanceModule: React.FC = () => {
                 { id: 'bug_audit_100', label: '100-Bug Diagnostic Audit', icon: Bug },
                 { id: 'security_timeline', label: 'Security Audit Timeline', icon: Clock },
                 { id: 'codebase_scanner', label: 'Codebase Health Scanner', icon: Code2 },
+                { id: 'cloudflare_deploy', label: 'Cloudflare Edge Deploy', icon: Globe },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1367,6 +1373,16 @@ export const GovernanceModule: React.FC = () => {
           onJumpToBugCheck={handleJumpToBugCheck}
           onJumpToSecurityTimeline={() => setActiveTab('security_timeline')}
           onJumpToAuditLog={handleJumpToAuditLog}
+          onLogAuditAction={logAuditAction}
+        />
+      )}
+
+      {/* TAB 7: CLOUDFLARE PAGES & EDGE FUNCTIONS DEPLOYMENT READINESS */}
+      {activeTab === 'cloudflare_deploy' && (
+        <CloudflareDeployPanel
+          currentRole={currentRole}
+          activeActorId={activeStaffProfile.staffId}
+          activeActorName={activeStaffProfile.name}
           onLogAuditAction={logAuditAction}
         />
       )}
