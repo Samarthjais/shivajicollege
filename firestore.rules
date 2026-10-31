@@ -1,0 +1,589 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all for any unmatched document path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions for Role-Based Access Control & Work Isolation
+    // ===============================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Connection health check endpoint used by testFirestoreConnection()
+    match /test/{docId} {
+      allow read: if isValidId(docId);
+      allow write: if false;
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdminEmail() {
+      return isAuthenticated() &&
+        request.auth.token.email == "Samarthjais07@gmail.com" &&
+        request.auth.token.email_verified == true;
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserRole() {
+      return isSuperAdminEmail()
+        ? "super_admin"
+        : (hasUserDoc() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role : "student");
+    }
+
+    function getUserStaffId() {
+      return hasUserDoc() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.staffId : "";
+    }
+
+    function getUserStudentId() {
+      return hasUserDoc() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId : "";
+    }
+
+    function getUserWardId() {
+      return hasUserDoc() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.wardStudentId : "";
+    }
+
+    function isStrictSuperAdmin() {
+      return isSuperAdminEmail() || getUserRole() == "super_admin";
+    }
+
+    function isAdmin() {
+      return isSuperAdminEmail() ||
+        getUserRole() in ["super_admin", "college_admin", "principal"];
+    }
+
+    function canManageStudentsAdmin() {
+      return isSuperAdminEmail() ||
+        getUserRole() in ["super_admin", "principal"];
+    }
+
+    function canEditCentralCourses() {
+      return isSuperAdminEmail() ||
+        getUserRole() in ["super_admin", "principal", "college_admin"];
+    }
+
+    function getUserDepartment() {
+      return hasUserDoc() && ("department" in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.department
+        : "";
+    }
+
+    function canBulkEditStudents() {
+      return isSuperAdminEmail() ||
+        getUserRole() in ["super_admin", "principal", "college_admin"] ||
+        (getUserRole() == "staff" && getUserDepartment() == "Administration");
+    }
+
+    function canSendTargetedNotifications() {
+      return isSuperAdminEmail() ||
+        getUserRole() in ["super_admin", "principal", "college_admin", "hod"];
+    }
+
+    function getUserOrganizationId() {
+      return hasUserDoc() && ("organization_id" in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.organization_id
+        : "ORG-DU-SHIVAJI";
+    }
+
+    function isAuthorizedOrgAdmin(orgId) {
+      return isSuperAdminEmail() || (
+        getUserRole() == "super_admin"
+      ) || (
+        getUserRole() == "principal" && getUserOrganizationId() == orgId
+      );
+    }
+
+    function isAuthorizedOrgBulkEditor(orgId) {
+      return isSuperAdminEmail() || (
+        getUserRole() == "super_admin"
+      ) || (
+        canBulkEditStudents() && getUserOrganizationId() == orgId
+      );
+    }
+
+    function isAuditor() {
+      return getUserRole() == "auditor";
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // ===============================================================
+    // 1. Users Collection (/users/{userId})
+    // Protects Super Admin account & blocks non-Super-Admins from granting super_admin role
+    // ===============================================================
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin() || isAuditor();
+      // Users can create their own initial profile as student/parent or super admin email;
+      // Only a verified Super Admin can assign the "super_admin" role.
+      allow create: if isAuthenticated() && (
+        isStrictSuperAdmin() ||
+        (isAdmin() && request.resource.data.role != "super_admin") ||
+        (isOwner(userId) && request.resource.data.role in ["student", "parent"])
+      );
+      allow update: if (
+        isStrictSuperAdmin() &&
+        // Protect bootstrapped Super Admin account from accidental role loss
+        !(resource.data.email == "Samarthjais07@gmail.com" && request.resource.data.role != "super_admin")
+      ) || (
+        isAdmin() &&
+        resource.data.role != "super_admin" &&
+        request.resource.data.role != "super_admin"
+      ) || (
+        isOwner(userId) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.staffId == resource.data.staffId
+      );
+      // Never allow deleting a super_admin user document
+      allow delete: if isStrictSuperAdmin() && resource.data.role != "super_admin";
+    }
+
+    // ===============================================================
+    // 2. Staff Assigned Work Tasks (/staff_work_tasks/{taskId})
+    // Strict Individual Work Privacy: Staff A cannot see/edit Staff B
+    // ===============================================================
+    match /staff_work_tasks/{taskId} {
+      allow read: if isAdmin() || isAuditor() || (
+        isAuthenticated() && (
+          resource.data.owner_id == request.auth.uid ||
+          resource.data.assigned_staff_id == getUserStaffId()
+        )
+      );
+      allow create: if isAdmin();
+      allow update: if isAdmin() || (
+        isAuthenticated() &&
+        (resource.data.owner_id == request.auth.uid || resource.data.assigned_staff_id == getUserStaffId()) &&
+        request.resource.data.assigned_staff_id == resource.data.assigned_staff_id &&
+        request.resource.data.owner_id == resource.data.owner_id
+      );
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 3. Students Collection (/students/{studentId})
+    // Strict Self-Profile Isolation & Academic/Identity/Photo Lock for Students
+    // ===============================================================
+    match /students/{studentId} {
+      allow read: if isAdmin() || canBulkEditStudents() || isAuditor() || getUserRole() in ["faculty", "hod", "exam_controller"] || (
+        isAuthenticated() && (
+          resource.data.id == getUserStudentId() ||
+          resource.data.student_id == getUserStudentId() ||
+          resource.data.id == getUserWardId() ||
+          resource.data.student_id == getUserWardId() ||
+          resource.data.assigned_staff_id == getUserStaffId()
+        )
+      );
+      allow create, delete: if canManageStudentsAdmin() &&
+        isAuthorizedOrgAdmin(request.resource.data.organization_id);
+      allow update: if (
+        canBulkEditStudents() &&
+        isAuthorizedOrgBulkEditor(resource.data.organization_id) &&
+        request.resource.data.organization_id == resource.data.organization_id &&
+        (
+          canManageStudentsAdmin() || (
+            request.resource.data.student_id == resource.data.student_id &&
+            request.resource.data.email == resource.data.email
+          )
+        )
+      ) || (
+        isAuthenticated() &&
+        getUserRole() == "student" &&
+        (resource.data.id == getUserStudentId() || resource.data.student_id == getUserStudentId()) &&
+        request.resource.data.student_id == resource.data.student_id &&
+        request.resource.data.name == resource.data.name &&
+        request.resource.data.email == resource.data.email &&
+        request.resource.data.department == resource.data.department &&
+        request.resource.data.course == resource.data.course &&
+        request.resource.data.program == resource.data.program &&
+        request.resource.data.semester == resource.data.semester &&
+        request.resource.data.year_of_study == resource.data.year_of_study &&
+        request.resource.data.academic_year == resource.data.academic_year &&
+        request.resource.data.section == resource.data.section &&
+        request.resource.data.enrollment_status == resource.data.enrollment_status &&
+        request.resource.data.gpa == resource.data.gpa &&
+        request.resource.data.attendance_rate == resource.data.attendance_rate &&
+        request.resource.data.outstanding_fees == resource.data.outstanding_fees &&
+        request.resource.data.photo_url == resource.data.photo_url &&
+        request.resource.data.enrolled_subjects == resource.data.enrolled_subjects &&
+        request.resource.data.enrolled_course_ids == resource.data.enrolled_course_ids &&
+        request.resource.data.organization_id == resource.data.organization_id
+      );
+    }
+
+    // ===============================================================
+    // 3B. Student Login Accounts (/student_accounts/{accountId})
+    // Accessible only to Super Admin, Principal, & Authorized Bulk Editors
+    // or the authenticated student owner (read-only / activation)
+    // ===============================================================
+    match /student_accounts/{accountId} {
+      allow read: if (
+        canBulkEditStudents() &&
+        isAuthorizedOrgBulkEditor(resource.data.organization_id)
+      ) || isAuditor() || (
+        isAuthenticated() && (
+          resource.data.auth_uid == request.auth.uid ||
+          resource.data.student_id == getUserStudentId() ||
+          resource.data.student_profile_id == getUserStudentId()
+        )
+      );
+      allow create, delete: if canManageStudentsAdmin() &&
+        isAuthorizedOrgAdmin(request.resource.data.organization_id) &&
+        request.resource.data.role == "student";
+      allow update: if (
+        canBulkEditStudents() &&
+        isAuthorizedOrgBulkEditor(resource.data.organization_id) &&
+        request.resource.data.role == "student" &&
+        request.resource.data.organization_id == resource.data.organization_id &&
+        request.resource.data.auth_uid == resource.data.auth_uid
+      ) || (
+        isAuthenticated() &&
+        (resource.data.auth_uid == request.auth.uid || resource.data.student_id == getUserStudentId()) &&
+        request.resource.data.role == "student" &&
+        request.resource.data.student_id == resource.data.student_id &&
+        request.resource.data.organization_id == resource.data.organization_id
+      );
+    }
+
+    // ===============================================================
+    // 3C. Bulk Student Import Jobs (/student_import_jobs/{jobId})
+    // Strictly restricted to Super Admin and authorized Principal
+    // ===============================================================
+    match /student_import_jobs/{jobId} {
+      allow read: if (
+        canManageStudentsAdmin() &&
+        isAuthorizedOrgAdmin(resource.data.organization_id)
+      ) || isAuditor();
+      allow create, update: if canManageStudentsAdmin() &&
+        isAuthorizedOrgAdmin(request.resource.data.organization_id);
+      allow delete: if isSuperAdminEmail() || getUserRole() == "super_admin";
+    }
+
+    // ===============================================================
+    // 3D. Bulk Student Edit & Correction Jobs (/bulk_edit_jobs/{jobId})
+    // Strictly restricted to Super Admin, Principal, and Authorized Admin Staff
+    // ===============================================================
+    match /bulk_edit_jobs/{jobId} {
+      allow read: if (
+        canBulkEditStudents() &&
+        isAuthorizedOrgBulkEditor(resource.data.organization_id)
+      ) || isAuditor();
+      allow create, update: if canBulkEditStudents() &&
+        isAuthorizedOrgBulkEditor(request.resource.data.organization_id);
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // 3E. Targeted Notification Campaigns (/notification_campaigns/{campaignId})
+    // ===============================================================
+    match /notification_campaigns/{campaignId} {
+      allow read: if isAuthenticated() &&
+        resource.data.organization_id == getUserOrganizationId();
+      allow create: if canSendTargetedNotifications() &&
+        request.resource.data.organization_id == getUserOrganizationId();
+      allow update: if (
+        canSendTargetedNotifications() &&
+        resource.data.organization_id == getUserOrganizationId()
+      ) || (
+        isAuthenticated() &&
+        resource.data.organization_id == getUserOrganizationId() &&
+        request.resource.data.title == resource.data.title &&
+        request.resource.data.message == resource.data.message &&
+        request.resource.data.sender_id == resource.data.sender_id
+      );
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 3F. Central Course & Degree Programme Registry (/courses, /programs)
+    // Editable ONLY by Super Admin, Principal, and Authorised Administration.
+    // Professors (faculty/hod) and Students are strictly blocked from editing courses.
+    // Prevents deleting courses/programmes that contain enrolled students.
+    // ===============================================================
+    match /courses/{courseId} {
+      allow read: if isAuthenticated();
+      allow create, update: if canEditCentralCourses() &&
+        request.resource.data.course_name is string &&
+        request.resource.data.course_name.size() >= 2 &&
+        request.resource.data.course_code is string &&
+        request.resource.data.course_code.size() >= 2;
+      allow delete: if canEditCentralCourses() &&
+        (!("enrolled_count" in resource.data) || resource.data.enrolled_count == 0);
+    }
+
+    match /programs/{programId} {
+      allow read: if isAuthenticated();
+      allow create, update: if canEditCentralCourses() &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() >= 2 &&
+        request.resource.data.code is string &&
+        request.resource.data.code.size() >= 2;
+      allow delete: if canEditCentralCourses() &&
+        (!("enrolled_students_count" in resource.data) || resource.data.enrolled_students_count == 0);
+    }
+
+    // ===============================================================
+    // 3G. Official Class Allocations & Professor-Controlled Attendance
+    // ===============================================================
+    match /class_allocations/{allocId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || getUserRole() == "hod";
+    }
+
+    match /attendance_records/{recordId} {
+      allow read: if isAdmin() || isAuditor() || getUserRole() in ["faculty", "hod"] || (
+        isAuthenticated() && (
+          resource.data.student_id == getUserStudentId() ||
+          resource.data.student_id == getUserWardId()
+        )
+      );
+      allow create: if isAdmin() || (
+        getUserRole() in ["faculty", "hod"] &&
+        (
+          request.resource.data.assigned_staff_id == getUserStaffId() ||
+          request.resource.data.professor_id == getUserStaffId()
+        ) &&
+        request.resource.data.student_id is string &&
+        request.resource.data.course_id is string &&
+        request.resource.data.date is string
+      );
+      allow update: if isAdmin() || (
+        getUserRole() in ["faculty", "hod"] &&
+        (
+          resource.data.assigned_staff_id == getUserStaffId() ||
+          resource.data.professor_id == getUserStaffId()
+        ) &&
+        resource.data.locked != true &&
+        request.resource.data.date == resource.data.date &&
+        request.resource.data.student_id == resource.data.student_id &&
+        request.resource.data.course_id == resource.data.course_id
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /attendance_corrections/{corrId} {
+      allow read: if isAdmin() || isAuditor() || (
+        getUserRole() in ["faculty", "hod"] &&
+        resource.data.requested_by_id == getUserStaffId()
+      );
+      allow create: if getUserRole() in ["faculty", "hod", "principal", "super_admin"] &&
+        request.resource.data.status == "Pending Principal Approval" &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() >= 8;
+      allow update: if isSuperAdminEmail() || getUserRole() in ["principal", "super_admin"];
+      allow delete: if false;
+    }
+
+    match /photo_approvals/{reqId} {
+      allow read: if isAdmin() || isAuditor() || (
+        isAuthenticated() && resource.data.student_id == getUserStudentId()
+      );
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        getUserRole() == "student" &&
+        request.resource.data.student_id == getUserStudentId() &&
+        request.resource.data.status == "Pending Approval" &&
+        request.resource.data.mime_type in ["image/jpeg", "image/png", "image/webp"] &&
+        request.resource.data.file_size_bytes > 0 &&
+        request.resource.data.file_size_bytes <= 2097152
+      );
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 4. Fee Invoices & Payment Receipts (Verified Status Only)
+    // Students can NEVER set status to "Paid" or "Verified / Paid" directly;
+    // student submissions only transition to "Payment Submitted / Pending Verification".
+    // ===============================================================
+    match /fee_invoices/{invoiceId} {
+      allow read: if isAdmin() || isAuditor() || getUserRole() == "accounts" || (
+        isAuthenticated() && (
+          resource.data.student_id == getUserStudentId() ||
+          resource.data.student_id == getUserWardId()
+        )
+      );
+      allow create, delete: if isAdmin() || getUserRole() == "accounts";
+      allow update: if isAdmin() || (
+        getUserRole() == "accounts"
+      ) || (
+        isAuthenticated() &&
+        getUserRole() in ["student", "parent"] &&
+        (resource.data.student_id == getUserStudentId() || resource.data.student_id == getUserWardId()) &&
+        request.resource.data.status == "Payment Submitted / Pending Verification" &&
+        request.resource.data.grand_total == resource.data.grand_total &&
+        request.resource.data.outstanding_amount == resource.data.outstanding_amount &&
+        request.resource.data.student_id == resource.data.student_id
+      );
+    }
+
+    match /payment_receipts/{receiptId} {
+      allow read: if isAdmin() || isAuditor() || getUserRole() == "accounts" || (
+        isAuthenticated() && (
+          resource.data.student_id == getUserStudentId() ||
+          resource.data.student_id == getUserWardId()
+        )
+      );
+      allow create: if (isAdmin() || getUserRole() == "accounts") &&
+        !("card_number" in request.resource.data) &&
+        !("cvv" in request.resource.data);
+      allow update, delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 5. Examinations & Grades (Professor & Exam Authority Controlled)
+    // Students can only read published results.
+    // ===============================================================
+    match /exam_grades/{gradeId} {
+      allow read: if isAdmin() || isAuditor() || getUserRole() == "exam_controller" || (
+        getUserRole() in ["faculty", "hod"] &&
+        (resource.data.assigned_staff_id == getUserStaffId() || resource.data.owner_id == getUserStaffId())
+      ) || (
+        isAuthenticated() &&
+        (resource.data.student_id == getUserStudentId() || resource.data.student_id == getUserWardId()) &&
+        resource.data.is_published == true
+      );
+      allow create, update: if isAdmin() || getUserRole() == "exam_controller" || (
+        getUserRole() in ["faculty", "hod"] &&
+        request.resource.data.assigned_staff_id == getUserStaffId() &&
+        request.resource.data.is_published == false &&
+        request.resource.data.internal_marks <= 25 &&
+        request.resource.data.midterm_marks <= 25 &&
+        request.resource.data.final_marks <= 50 &&
+        request.resource.data.total_marks <= 100
+      );
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 6. Library, Hostel, Transport, Placement, Payroll & Circulars
+    // ===============================================================
+    match /library_books/{bookId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || getUserRole() == "librarian";
+    }
+
+    match /book_loans/{loanId} {
+      allow read: if isAdmin() || isAuditor() || getUserRole() == "librarian" || (
+        isAuthenticated() && (
+          resource.data.borrower_id == getUserStudentId() ||
+          resource.data.borrower_id == getUserStaffId()
+        )
+      );
+      allow write: if isAdmin() || getUserRole() == "librarian";
+    }
+
+    match /hostel_rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || getUserRole() == "staff";
+    }
+
+    match /transport_routes/{routeId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || getUserRole() == "staff";
+    }
+
+    match /placement_drives/{driveId} {
+      allow read: if isAuthenticated();
+      allow create, delete: if isAdmin() || getUserRole() in ["hod", "faculty"];
+      allow update: if isAdmin() || getUserRole() in ["hod", "faculty"] || (
+        isAuthenticated() &&
+        getUserRole() == "student" &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.company_name == resource.data.company_name &&
+        request.resource.data.role_title == resource.data.role_title &&
+        request.resource.data.package_lpa == resource.data.package_lpa &&
+        request.resource.data.drive_date == resource.data.drive_date &&
+        request.resource.data.min_gpa == resource.data.min_gpa
+      );
+    }
+
+    match /payroll_records/{payrollId} {
+      allow read: if isAdmin() || getUserRole() == "accounts" || (
+        isAuthenticated() && resource.data.staff_id == getUserStaffId()
+      );
+      allow write: if isAdmin() || getUserRole() == "accounts";
+    }
+
+    match /leave_requests/{leaveId} {
+      allow read: if isAdmin() || getUserRole() == "hod" || (
+        isAuthenticated() && resource.data.staff_id == getUserStaffId()
+      );
+      allow create: if isAuthenticated() && getUserRole() != "student" && getUserRole() != "parent";
+      allow update: if isAdmin() || getUserRole() == "hod";
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // 7. Immutable Audit Logs (/audit_logs/{logId})
+    // Captures actor_id, timestamp, action_type, target_reference, field_diffs & SHA-256 integrity_hash
+    // ===============================================================
+    match /audit_logs/{logId} {
+      allow read: if isAdmin() || isAuditor();
+      allow create: if isAuthenticated() &&
+        request.resource.data.actor_id is string &&
+        request.resource.data.actor_id.size() > 0 &&
+        request.resource.data.timestamp is string &&
+        request.resource.data.timestamp.size() > 0 &&
+        request.resource.data.action is string &&
+        request.resource.data.action.size() > 0 &&
+        request.resource.data.target_id is string &&
+        request.resource.data.target_id.size() > 0;
+      allow update, delete: if false;
+    }
+
+    // ===============================================================
+    // 8. Institutional Sync Snapshot (/erp_snapshots/{docId})
+    // Restricted to Admin, Auditor, and Staff telemetry; Students/Parents cannot overwrite
+    // ===============================================================
+    match /erp_snapshots/{docId} {
+      allow read: if isAdmin() || isAuditor() || (isAuthenticated() && !(getUserRole() in ["student", "parent"]));
+      allow write: if isAdmin() || (isAuthenticated() && !(getUserRole() in ["student", "parent", "auditor"]));
+    }
+
+    // ===============================================================
+    // 9. Super Admin Feature Control Center (/feature_control_config, /feature_snapshots, /feature_audit_logs)
+    // Strictly writable ONLY by verified Super Admin; readable by authenticated sessions for live sync
+    // ===============================================================
+    match /feature_control_config/{configId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isStrictSuperAdmin() &&
+        request.resource.data.flags is map &&
+        // Core recovery and settings cannot be disabled in Firestore
+        (
+          !("module.settings" in request.resource.data.flags) ||
+          request.resource.data.flags["module.settings"].enabled == true
+        ) &&
+        (
+          !("feature.settings.feature_control_center" in request.resource.data.flags) ||
+          request.resource.data.flags["feature.settings.feature_control_center"].enabled == true
+        );
+      allow delete: if false;
+    }
+
+    match /feature_snapshots/{snapshotId} {
+      allow read: if isStrictSuperAdmin() || isAuditor();
+      allow create: if isStrictSuperAdmin();
+      allow update, delete: if false;
+    }
+
+    match /feature_audit_logs/{logId} {
+      allow read: if isStrictSuperAdmin() || isAdmin() || isAuditor();
+      allow create: if isStrictSuperAdmin() &&
+        request.resource.data.actorRole == "super_admin" &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() >= 3;
+      allow update, delete: if false;
+    }
+  }
+}

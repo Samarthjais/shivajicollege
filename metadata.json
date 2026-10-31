@@ -1,0 +1,8 @@
+{
+  "name": "Shivaji College ERP",
+  "description": "Shivaji College ERP - Comprehensive University & College Management System with Academics, Fee Payment, Grading & Examinations, and Role-Based Controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

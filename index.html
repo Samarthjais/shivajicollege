@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shivaji College ERP</title>
+    <meta name="description" content="Shivaji College ERP - Comprehensive University & College Management System with Academics, Fee Payment, Grading & Examinations, and Role-Based Controls." />
+    <meta property="og:title" content="Shivaji College ERP" />
+    <meta property="og:description" content="Shivaji College ERP - Comprehensive University & College Management System with Academics, Fee Payment, Grading & Examinations, and Role-Based Controls." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script>
+      (function () {
+        try {
+          var rawMode = localStorage.getItem('erpnext_campus_appearanceMode') || localStorage.getItem('erpnext_campus_themeMode');
+          var mode = rawMode ? JSON.parse(rawMode) : 'light';
+          var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.dataset.appearance = isDark ? 'dark' : 'light';
+          if (isDark) root.classList.add('dark');
+          else root.classList.remove('dark');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="font-sans antialiased min-h-screen">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

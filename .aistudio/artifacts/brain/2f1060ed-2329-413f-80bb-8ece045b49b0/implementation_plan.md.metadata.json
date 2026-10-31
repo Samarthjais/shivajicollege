@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for the transactional AI-powered 'Batch Remediate' workflow in the Governance Module's Codebase Health & Bug Scanner view, including server-side Gemini 3.8 Flash patch synthesis, pre-commit atomic patch bundle preview, verification probe execution with automatic rollback on failure, SHA-256 cryptographic transaction logging, Security Audit Timeline synchronization, and one-click transactional rollback.",
+  "updatedAt":  "2026-10-31T02:31:29.452249304Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

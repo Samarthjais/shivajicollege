@@ -1,0 +1,399 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "University ERP user profile with role and department assignment",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "role": {
+          "type": "string",
+          "enum": [
+            "super_admin",
+            "college_admin",
+            "principal",
+            "hod",
+            "faculty",
+            "staff",
+            "accounts",
+            "exam_controller",
+            "librarian",
+            "student",
+            "parent",
+            "auditor"
+          ]
+        },
+        "staffId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "wardStudentId": { "type": "string" },
+        "department": { "type": "string" },
+        "designation": { "type": "string" }
+      },
+      "required": ["uid", "name", "role"]
+    },
+    "StaffWorkTask": {
+      "title": "StaffWorkTask",
+      "description": "Individual staff task with strict owner_id and assigned_staff_id isolation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "task_code": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "assigned_staff_id": { "type": "string" },
+        "assigned_staff_name": { "type": "string" },
+        "owner_id": { "type": "string" },
+        "department": { "type": "string" },
+        "due_date": { "type": "string" },
+        "status": { "type": "string", "enum": ["Pending", "In Progress", "Completed"] },
+        "priority": { "type": "string", "enum": ["critical", "high", "normal"] },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["id", "task_code", "title", "assigned_staff_id", "owner_id", "status"]
+    },
+    "LibraryBook": {
+      "title": "LibraryBook",
+      "description": "University library book catalogue and loan status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "isbn": { "type": "string" },
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "department": { "type": "string" },
+        "total_copies": { "type": "number" },
+        "available_copies": { "type": "number" },
+        "shelf_location": { "type": "string" }
+      },
+      "required": ["id", "isbn", "title", "author", "total_copies", "available_copies"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and academic governance CRUD audit trail with field-level diffs and SHA-256 signature",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "actor_name": { "type": "string" },
+        "actor_role": { "type": "string" },
+        "actor_id": { "type": "string" },
+        "action_type": {
+          "type": "string",
+          "enum": ["CREATE", "UPDATE", "DELETE", "FEE_PAYMENT", "GRADE_MODIFICATION", "BULK_IMPORT", "ACCESS_CONTROL"]
+        },
+        "action": { "type": "string" },
+        "module": { "type": "string" },
+        "target_collection": { "type": "string" },
+        "target_id": { "type": "string" },
+        "target_reference": { "type": "string" },
+        "details": { "type": "string" },
+        "old_value": { "type": "string" },
+        "new_value": { "type": "string" },
+        "field_diffs": { "type": "array" },
+        "integrity_hash": { "type": "string" },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] }
+      },
+      "required": ["id", "timestamp", "actor_name", "actor_role", "actor_id", "action", "module", "target_id"]
+    },
+    "StudentLoginAccount": {
+      "title": "StudentLoginAccount",
+      "description": "Student authentication account linked to a student profile with organization isolation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "auth_uid": { "type": "string" },
+        "student_id": { "type": "string" },
+        "student_profile_id": { "type": "string" },
+        "student_name": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "department": { "type": "string" },
+        "course": { "type": "string" },
+        "semester": { "type": "number" },
+        "organization_id": { "type": "string" },
+        "role": { "type": "string", "enum": ["student"] },
+        "provisioning_status": { "type": "string", "enum": ["pending", "active", "failed"] },
+        "account_status": { "type": "string", "enum": ["Active", "Pending Activation", "Disabled"] },
+        "must_change_password": { "type": "boolean" },
+        "created_at": { "type": "string" },
+        "created_by": { "type": "string" }
+      },
+      "required": ["id", "auth_uid", "student_id", "student_profile_id", "email", "organization_id", "role", "provisioning_status", "account_status"]
+    },
+    "StudentImportJob": {
+      "title": "StudentImportJob",
+      "description": "Bulk student import and account provisioning batch job record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "file_name": { "type": "string" },
+        "file_type": { "type": "string", "enum": ["csv", "xlsx"] },
+        "imported_by_id": { "type": "string" },
+        "imported_by_name": { "type": "string" },
+        "imported_by_role": { "type": "string", "enum": ["super_admin", "principal"] },
+        "organization_id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "mode": { "type": "string", "enum": ["create_only", "update_existing", "dry_run"] },
+        "total_rows": { "type": "number" },
+        "created_profiles_count": { "type": "number" },
+        "updated_profiles_count": { "type": "number" },
+        "provisioned_accounts_count": { "type": "number" },
+        "failed_provisioning_count": { "type": "number" },
+        "skipped_duplicates_count": { "type": "number" },
+        "invalid_rows_count": { "type": "number" },
+        "status": { "type": "string", "enum": ["Completed", "Partial Failure", "Dry Run Verified"] }
+      },
+      "required": ["id", "file_name", "imported_by_id", "imported_by_role", "organization_id", "timestamp", "mode", "total_rows", "status"]
+    },
+    "BulkStudentEditJob": {
+      "title": "BulkStudentEditJob",
+      "description": "Audit and rollback batch record for bulk student data editing and Excel/CSV corrections",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "actor_id": { "type": "string" },
+        "actor_name": { "type": "string" },
+        "actor_role": {
+          "type": "string",
+          "enum": ["super_admin", "principal", "college_admin", "staff"]
+        },
+        "organization_id": { "type": "string" },
+        "method": {
+          "type": "string",
+          "enum": ["inline_grid", "mass_field_update", "excel_upload", "privileged_id_change"]
+        },
+        "file_name": { "type": "string" },
+        "summary": { "type": "string" },
+        "total_targeted": { "type": "number" },
+        "updated_count": { "type": "number" },
+        "unchanged_count": { "type": "number" },
+        "failed_count": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["Completed", "Rolled Back", "Partial Failure"]
+        },
+        "rolled_back_at": { "type": "string" },
+        "rolled_back_by": { "type": "string" }
+      },
+      "required": ["id", "timestamp", "actor_id", "actor_name", "actor_role", "organization_id", "method", "summary", "total_targeted", "updated_count", "status"]
+    },
+    "NotificationCampaign": {
+      "title": "NotificationCampaign",
+      "description": "Targeted email and in-app notification campaign with cohort filters and read acknowledgement tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": ["Exam", "Fee", "Event", "Academic", "Emergency", "Administrative"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["critical", "high", "normal"]
+        },
+        "channels": { "type": "array" },
+        "target_audience": {
+          "type": "string",
+          "enum": ["students", "faculty", "both", "individual"]
+        },
+        "target_departments": { "type": "array" },
+        "target_academic_years": { "type": "array" },
+        "target_semesters": { "type": "array" },
+        "sender_id": { "type": "string" },
+        "sender_name": { "type": "string" },
+        "sender_role": { "type": "string" },
+        "organization_id": { "type": "string" },
+        "created_at": { "type": "string" },
+        "total_recipients": { "type": "number" },
+        "emails_sent_count": { "type": "number" },
+        "in_app_delivered_count": { "type": "number" },
+        "acknowledged_count": { "type": "number" }
+      },
+      "required": ["id", "title", "message", "category", "priority", "target_audience", "sender_id", "sender_name", "organization_id", "created_at", "total_recipients"]
+    },
+    "ClassAllocation": {
+      "title": "ClassAllocation",
+      "description": "Official professor-to-course/class/year_of_study/semester/section allocation for attendance and grading governance",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "allocation_code": { "type": "string" },
+        "course_id": { "type": "string" },
+        "course_code": { "type": "string" },
+        "course_name": { "type": "string" },
+        "subject": { "type": "string" },
+        "subject_category": { "type": "string", "enum": ["Core", "Elective"] },
+        "department": { "type": "string" },
+        "program": { "type": "string" },
+        "year_of_study": { "type": "string" },
+        "semester": { "type": "string" },
+        "section": { "type": "string" },
+        "academic_year": { "type": "string" },
+        "academic_structure": { "type": "string", "enum": ["semester", "annual"] },
+        "professor_id": { "type": "string" },
+        "professor_name": { "type": "string" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "course_id", "course_code", "professor_id", "academic_year", "year_of_study", "semester", "section", "active"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Professor-controlled student attendance record linked to official class date and 7-level academic cohort",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "student_id": { "type": "string" },
+        "roll_number": { "type": "string" },
+        "course_id": { "type": "string" },
+        "subject_id": { "type": "string" },
+        "subject_code": { "type": "string" },
+        "allocation_id": { "type": "string" },
+        "session_id": { "type": "string" },
+        "program": { "type": "string" },
+        "academic_year": { "type": "string" },
+        "year_of_study": { "type": "string" },
+        "semester": { "type": "string" },
+        "section": { "type": "string" },
+        "professor_id": { "type": "string" },
+        "date": { "type": "string" },
+        "official_class_date": { "type": "string" },
+        "status": { "type": "string", "enum": ["Present", "Absent", "Late", "Excused"] },
+        "assigned_staff_id": { "type": "string" },
+        "locked": { "type": "boolean" },
+        "is_corrected": { "type": "boolean" },
+        "original_status": { "type": "string" }
+      },
+      "required": ["id", "student_id", "course_id", "date", "status"]
+    },
+    "AttendanceCorrection": {
+      "title": "AttendanceCorrection",
+      "description": "Principal-authorized exceptional backdated attendance correction request and audit record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "correction_code": { "type": "string" },
+        "student_id": { "type": "string" },
+        "course_id": { "type": "string" },
+        "class_date": { "type": "string" },
+        "old_status": { "type": "string" },
+        "new_status": { "type": "string" },
+        "reason": { "type": "string" },
+        "requested_by_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["Pending Principal Approval", "Approved", "Rejected"] },
+        "reviewed_by_id": { "type": "string" }
+      },
+      "required": ["id", "student_id", "course_id", "class_date", "old_status", "new_status", "reason", "requested_by_id", "status"]
+    },
+    "PhotoApproval": {
+      "title": "PhotoApproval",
+      "description": "Student profile photo upload request awaiting Admin/Principal approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "request_code": { "type": "string" },
+        "student_id": { "type": "string" },
+        "proposed_photo_url": { "type": "string" },
+        "mime_type": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "file_size_bytes": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending Approval", "Approved", "Rejected"] }
+      },
+      "required": ["id", "student_id", "proposed_photo_url", "mime_type", "file_size_bytes", "status"]
+    },
+    "FeatureControlConfig": {
+      "title": "FeatureControlConfig",
+      "description": "Super Admin global feature control matrix with enabled and role-specific visibility states",
+      "type": "object",
+      "properties": {
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "flags": { "type": "object" }
+      },
+      "required": ["updatedAt", "updatedBy", "flags"]
+    },
+    "FeatureControlAuditLog": {
+      "title": "FeatureControlAuditLog",
+      "description": "Append-only audit trail for Super Admin feature toggle and visibility changes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["super_admin"] },
+        "action": { "type": "string" },
+        "reason": { "type": "string" },
+        "changes": { "type": "array" },
+        "snapshotId": { "type": "string" }
+      },
+      "required": ["id", "timestamp", "actorId", "actorName", "actorRole", "action", "reason"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles and RBAC role assignments"
+    },
+    "/staff_work_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StaffWorkTask" },
+      "description": "Individual staff assigned work tasks"
+    },
+    "/library_books/{bookId}": {
+      "schema": { "$ref": "#/entities/LibraryBook" },
+      "description": "University library book inventory"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit logs for compliance"
+    },
+    "/student_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/StudentLoginAccount" },
+      "description": "Provisioned student login accounts scoped by organization"
+    },
+    "/student_import_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/StudentImportJob" },
+      "description": "Audit and batch execution logs for bulk student imports"
+    },
+    "/bulk_edit_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/BulkStudentEditJob" },
+      "description": "Audit and rollback job history for bulk student data editing"
+    },
+    "/notification_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/NotificationCampaign" },
+      "description": "Targeted email and in-app notification campaigns and delivery logs"
+    },
+    "/class_allocations/{allocId}": {
+      "schema": { "$ref": "#/entities/ClassAllocation" },
+      "description": "Official professor-to-class allocations"
+    },
+    "/attendance_records/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Professor-controlled student attendance records"
+    },
+    "/attendance_corrections/{corrId}": {
+      "schema": { "$ref": "#/entities/AttendanceCorrection" },
+      "description": "Principal-authorized backdated attendance correction requests"
+    },
+    "/photo_approvals/{reqId}": {
+      "schema": { "$ref": "#/entities/PhotoApproval" },
+      "description": "Student profile photo approval requests"
+    },
+    "/feature_control_config/{configId}": {
+      "schema": { "$ref": "#/entities/FeatureControlConfig" },
+      "description": "Authoritative Super Admin feature control configuration"
+    },
+    "/feature_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/FeatureControlConfig" },
+      "description": "Versioned snapshots for one-click feature configuration rollback"
+    },
+    "/feature_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/FeatureControlAuditLog" },
+      "description": "Append-only audit log for feature flag and visibility changes"
+    }
+  }
+}
