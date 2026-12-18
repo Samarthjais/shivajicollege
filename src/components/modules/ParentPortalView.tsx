@@ -9,6 +9,7 @@ import {
   calculateVerifiedStudentAttendance,
   calculateVerifiedTranscriptMetrics,
 } from '../../services/studentPortalGovernance';
+import { SemesterAttendanceSummaryWidget } from '../desk/SemesterAttendanceSummaryWidget';
 import {
   Shield,
   GraduationCap,
@@ -64,12 +65,13 @@ export const ParentPortalView: React.FC = () => {
     );
   }
 
-  const attendanceRate =
+  const rawAttendanceRate =
     verifiedAttendance && verifiedAttendance.totalSessions > 0
       ? verifiedAttendance.overallPercentage
       : (currentStudent.attendance_rate ?? 95);
+  const attendanceRate = Number.isFinite(Number(rawAttendanceRate)) ? Number(rawAttendanceRate) : 95;
   const isShortage = attendanceRate < 75;
-  const unpaidInvoices = feeInvoices.filter(
+  const unpaidInvoices = (feeInvoices || []).filter(
     (inv) =>
       (inv.student_id === currentStudent.student_id ||
         inv.student_id === currentStudent.id ||
@@ -78,13 +80,17 @@ export const ParentPortalView: React.FC = () => {
       inv.status !== 'Verified / Paid' &&
       inv.status !== 'Refunded' &&
       inv.status !== 'Cancelled' &&
-      inv.outstanding_amount > 0
+      Number(inv.outstanding_amount || 0) > 0
   );
-  const displayGpa =
+  const rawDisplayGpa =
     transcriptMetrics && transcriptMetrics.publishedGrades.length > 0
       ? transcriptMetrics.cgpa
       : currentStudent.gpa;
+  const displayGpa = Number.isFinite(Number(rawDisplayGpa)) ? Number(rawDisplayGpa) : 0;
   const gpaScaleMax = displayGpa > 4.0 ? '10.00' : '4.00';
+  const safeOutstandingFees = Number.isFinite(Number(currentStudent.outstanding_fees))
+    ? Number(currentStudent.outstanding_fees)
+    : 0;
 
   return (
     <div className="p-4 sm:p-6 max-w-[1440px] mx-auto space-y-6">
@@ -169,13 +175,16 @@ export const ParentPortalView: React.FC = () => {
               unpaidInvoices.length > 0 ? 'text-[#9E1B34]' : 'text-emerald-700'
             }`}
           >
-            ₹{currentStudent.outstanding_fees.toLocaleString('en-IN')}
+            ₹{safeOutstandingFees.toLocaleString('en-IN')}
           </div>
           <div className="text-[11px] text-[#635E56] mt-0.5">
             {unpaidInvoices.length > 0 ? `${unpaidInvoices.length} Pending Statement(s)` : 'All Semester Dues Cleared'}
           </div>
         </div>
       </div>
+
+      {/* Ward Real-Time Semester Attendance Summary Widget */}
+      <SemesterAttendanceSummaryWidget mode="student" />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Ward Published Exam Results */}

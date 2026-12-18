@@ -47,12 +47,39 @@ import {
   validateAndApplyFeatureControlUpdates,
 } from './src/services/featureControlRegistry';
 import {
+  adminManageStudentAuthBackend,
+  authenticateStudentCredentialsBackend,
+  changeStudentPasswordBackend,
+  completeStudentActivationBackend,
+  findStudentAuthRecord,
+  getAllSanitizedStudentAuthRecords,
+  getProviderDeliveryConfigStatus,
+  getStudentAuthAuditLogs,
+  logoutStudentSessionBackend,
+  provisionStudentAuthAccount,
+  requestStudentOtpChallenge,
+  resetStudentPasswordBackend,
+  sanitizeStudentAuthRecord,
+  syncStudentAccountsToBackendStore,
+  verifyStudentOtpChallenge,
+} from './src/services/studentAuthBackendService';
+import {
   validateCourseUpdateRequest,
   validateCourseDeletionGuard,
   validateBulkImportCourseAgainstCentralRegistry,
   analyzeBulkImportCourseBatch,
+  synchronizeCentralCoursesAndAllocations,
 } from './src/services/courseRegistryService';
-import { runComprehensive100BugAudit } from './src/services/bugAudit100Service';
+import {
+  getCentralAttendanceCourseSyncState,
+  recordAttendanceSubmissionBackend,
+  syncBatchStudentsAndCoursesBackend,
+  syncCentralCourseAndStudentRecordsBackend,
+} from './src/services/attendanceCourseSyncBackend';
+import {
+  runComprehensive100BugAudit,
+  runComprehensive500BugAudit,
+} from './src/services/bugAudit100Service';
 import {
   buildInitialSecurityAuditTimelineIncidents,
   computeSecurityTimelineSummary,
@@ -129,16 +156,22 @@ const AUTHORIZED_ORGANIZATIONS: Record<string, string[]> = {
 };
 
 function verifyStudentManagementPermission(actorRole?: string, actorOrgId?: string, targetOrgId?: string) {
-  if (actorRole !== 'super_admin' && actorRole !== 'principal') {
+  if (actorRole !== 'super_admin' && actorRole !== 'principal' && actorRole !== 'college_admin') {
     return {
       authorized: false,
       status: 403,
-      error: 'Access Denied: Only authorized Super Admins and Principals may access Student Management & Bulk Import functions.',
+      error:
+        'Access Denied: Only authorized Super Admins, Principals, and College Administration may access Student Management & Account Provisioning functions.',
     };
   }
   const resolvedTargetOrg = targetOrgId || 'ORG-DU-SHIVAJI';
   const allowedOrgs = AUTHORIZED_ORGANIZATIONS[actorRole] || [];
-  if (!allowedOrgs.includes(resolvedTargetOrg) || (actorRole === 'principal' && actorOrgId && actorOrgId !== resolvedTargetOrg)) {
+  if (
+    !allowedOrgs.includes(resolvedTargetOrg) ||
+    ((actorRole === 'principal' || actorRole === 'college_admin') &&
+      actorOrgId &&
+      actorOrgId !== resolvedTargetOrg)
+  ) {
     return {
       authorized: false,
       status: 403,
@@ -181,7 +214,7 @@ function verifyBulkStudentEditPermission(actorRole?: string, actorStaffId?: stri
 async function startServer(options?: { testMode?: boolean }) {
   const isTestMode = Boolean(options?.testMode || process.env.ERP_TEST_MODE === 'true');
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = Number(process.env.ERP_PORT) || 3000;
 
   app.use(express.json({ limit: '5mb' }));
 
@@ -206,6 +239,21 @@ async function startServer(options?: { testMode?: boolean }) {
     res.json({
       success: true,
       report,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/live-status', (_req, res) => {
+    res.setHeader('X-ERP-Edge-Runtime', 'Node-Express / Cloudflare-Edge-Compatible');
+    res.json({
+      status: 'live',
+      service: 'Shivaji College (University of Delhi) ERP Pro',
+      runtime: 'ai-studio-node-express',
+      firestoreProjectId: 'gen-lang-client-0468482154',
+      firestoreDatabaseId: 'ai-studio-shivajicollegeer-2f1060ed-2329-413f-80bb-8ece045b49b0',
+      sharedAppUrl: 'https://ais-pre-d5nsjlpjhx53muoafemnlg-427088604231.asia-east1.run.app',
+      devAppUrl: 'https://ais-dev-d5nsjlpjhx53muoafemnlg-427088604231.asia-east1.run.app',
+      cloudflarePagesProject: 'shivaji-college-erp-pro',
       timestamp: new Date().toISOString(),
     });
   });
@@ -320,6 +368,7 @@ async function startServer(options?: { testMode?: boolean }) {
       targetOrganizationId,
       mode,
       activationDelivery,
+      isBulkUpload,
       rows,
     } = req.body || {};
 
@@ -337,37 +386,82 @@ async function startServer(options?: { testMode?: boolean }) {
       return res.status(400).json({ error: 'No student rows provided for batch provisioning.' });
     }
 
-    const provisionedItems = rows.map((row: any) => {
+    const provisionedItems: any[] = [];
+    const duplicateErrors: any[] = [];
+
+    for (const row of rows) {
       const cleanId = String(row.student_id || '').trim().toUpperCase();
       const cleanEmail = String(row.email || '').trim().toLowerCase();
-      const deterministicSuffix = crypto
-        .createHash('sha256')
-        .update(`${perm.organizationId}:${cleanId}:${cleanEmail}`)
-        .digest('hex')
-        .slice(0, 12);
-      const authUid = `uid-stu-${deterministicSuffix}`;
+      const studentName =
+        String(row.student_name || `${row.first_name || ''} ${row.last_name || ''}`.trim() || cleanId).trim();
 
-      // Generate unique cryptographic one-time activation token per student (NEVER a universal password)
-      const uniqueOneTimeToken =
-        activationDelivery === 'temp_credential_handoff' || activationDelivery === 'one_time_token'
-          ? `ACT-${crypto.randomBytes(6).toString('base64url').toUpperCase()}`
-          : undefined;
-
-      return {
-        row_number: row.row_number,
-        student_id: cleanId,
+      const provRes = provisionStudentAuthAccount({
+        studentId: cleanId,
+        studentDocId: row.student_doc_id,
+        studentName,
         email: cleanEmail,
-        organization_id: perm.organizationId,
-        auth_uid: authUid,
+        phone: row.phone,
+        department: row.department,
+        course: row.course,
+        semester: row.semester,
+        organizationId: perm.organizationId || 'ORG-DU-SHIVAJI',
+        activationMethod: activationDelivery || 'one_time_token',
+        isBulkUpload: isBulkUpload !== undefined ? Boolean(isBulkUpload) : rows.length > 1,
+        mode: mode || 'create_only',
+        initialPassword: row.initial_password,
+        actorId: actorId || 'ADMIN',
+        actorRole: actorRole || 'super_admin',
+        ipAddress: req.ip || '127.0.0.1',
+      });
+
+      if (!provRes.success) {
+        if (rows.length === 1 && (mode === 'create_only' || !mode)) {
+          return res.status(provRes.httpStatus).json({
+            error: provRes.error,
+            errorCode: provRes.errorCode,
+          });
+        }
+        duplicateErrors.push({
+          row_number: row.row_number,
+          student_id: cleanId,
+          email: cleanEmail,
+          error: provRes.error,
+          errorCode: provRes.errorCode,
+        });
+        continue;
+      }
+
+      const rec = provRes.record!;
+      provisionedItems.push({
+        row_number: row.row_number,
+        student_id: rec.student_id,
+        email: rec.email,
+        organization_id: rec.organization_id,
+        auth_uid: rec.auth_uid,
         role: 'student',
-        provisioning_status: 'active',
-        login_status: activationDelivery === 'email_reset_link' ? 'active' : 'pending_activation',
-        must_change_password: true,
-        activation_method: activationDelivery || 'email_reset_link',
-        ephemeral_one_time_token: mode === 'dry_run' ? undefined : uniqueOneTimeToken,
+        provisioning_status: rec.provisioning_status,
+        // All newly created / bulk-uploaded student accounts start in 'pending_activation' until verified & password set
+        login_status: rec.login_status,
+        must_change_password: rec.must_change_password,
+        activation_method: rec.activation_method,
+        ephemeral_one_time_token: mode === 'dry_run' ? undefined : provRes.ephemeralActivationCode,
+        activation_link: mode === 'dry_run' ? undefined : provRes.activationLink,
         provisioned_by: actorId || 'ADMIN',
         provisioned_at: new Date().toISOString(),
-      };
+      });
+    }
+
+    const duplicateErrorIds = new Set(
+      duplicateErrors.map((d) => String(d.student_id || '').trim().toUpperCase())
+    );
+    const validRowsForCourseSync = rows.filter(
+      (r: any) => !duplicateErrorIds.has(String(r.student_id || '').trim().toUpperCase())
+    );
+    const syncedCentral = syncBatchStudentsAndCoursesBackend({
+      rows: validRowsForCourseSync,
+      mode: mode || 'create_only',
+      organizationId: perm.organizationId || 'ORG-DU-SHIVAJI',
+      actorId: actorId || 'ADMIN',
     });
 
     return res.json({
@@ -375,14 +469,30 @@ async function startServer(options?: { testMode?: boolean }) {
       mode: mode || 'create_only',
       organization_id: perm.organizationId,
       provisioned_count: provisionedItems.length,
+      duplicate_errors: duplicateErrors,
       items: provisionedItems,
+      upserted_students: syncedCentral.upsertedStudents,
+      synchronized_programs: syncedCentral.programs,
+      synchronized_courses: syncedCentral.courses,
+      synchronized_students: syncedCentral.students,
+      synchronized_allocations: syncedCentral.classAllocations,
       timestamp: new Date().toISOString(),
     });
   });
 
   // Privileged Backend Endpoint: Student Login Management Actions (Reset Link, Activation, Suspend, Unlock, Retry)
   app.post('/api/admin/students/login-action', (req, res) => {
-    const { actorRole, actorOrgId, targetOrganizationId, studentId, email, action } = req.body || {};
+    const {
+      actorRole,
+      actorId,
+      actorOrgId,
+      targetOrganizationId,
+      studentId,
+      studentName,
+      email,
+      phone,
+      action,
+    } = req.body || {};
 
     const perm = verifyStudentManagementPermission(actorRole, actorOrgId, targetOrganizationId);
     if (!perm.authorized) {
@@ -398,28 +508,52 @@ async function startServer(options?: { testMode?: boolean }) {
       return res.status(400).json({ error: 'studentId and action are required.' });
     }
 
+    // Ensure record exists in backend store if admin acts on an existing Firestore student record
+    if (!findStudentAuthRecord(studentId) && email) {
+      provisionStudentAuthAccount({
+        studentId,
+        studentName: studentName || studentId,
+        email,
+        phone,
+        organizationId: perm.organizationId || 'ORG-DU-SHIVAJI',
+        activationMethod: 'one_time_token',
+        isBulkUpload: true,
+        mode: 'create_only',
+        actorId: actorId || 'ADMIN',
+        actorRole: actorRole || 'super_admin',
+      });
+    }
+
     if (action === 'unlock_account') {
       resetRateLimitKey(`login:${String(studentId).toUpperCase()}`);
       if (email) resetRateLimitKey(`login:${String(email).toLowerCase()}`);
     }
 
-    const oneTimeActivationToken =
-      action === 'generate_one_time_token'
-        ? `ACT-${crypto.randomBytes(6).toString('base64url').toUpperCase()}`
-        : undefined;
+    const adminRes = adminManageStudentAuthBackend({
+      studentId,
+      action,
+      actorId: actorId || 'ADMIN',
+      actorRole: actorRole || 'super_admin',
+      ipAddress: req.ip || '127.0.0.1',
+    });
 
-    const resetLinkPreview =
-      action === 'trigger_password_reset' || action === 'send_activation'
-        ? `https://shivaji.du.ac.in/__/auth/action?mode=resetPassword&oobCode=${crypto.randomBytes(16).toString('hex')}`
-        : undefined;
+    if (!adminRes.success) {
+      return res.status(adminRes.httpStatus).json({ error: adminRes.error });
+    }
+
+    const providerStatus = getProviderDeliveryConfigStatus('email');
 
     return res.json({
       success: true,
       student_id: studentId,
       action,
       organization_id: perm.organizationId,
-      ephemeral_one_time_token: oneTimeActivationToken,
-      reset_link_dispatched: Boolean(resetLinkPreview),
+      account: adminRes.record,
+      ephemeral_one_time_token: adminRes.ephemeralActivationCode || adminRes.ephemeralOtpCode,
+      activation_link: adminRes.activationLink,
+      reset_link_dispatched:
+        action === 'trigger_password_reset' || action === 'send_activation',
+      provider_status: providerStatus,
       timestamp: new Date().toISOString(),
     });
   });
@@ -473,6 +607,17 @@ async function startServer(options?: { testMode?: boolean }) {
       };
     });
 
+    const syncedCentral = syncCentralCourseAndStudentRecordsBackend({
+      studentUpdates: changes.map((item: any) => ({
+        student_doc_id: item.student_doc_id,
+        student_id: item.student_id,
+        updates: item.updates,
+        diffs: Array.isArray(item.diffs)
+          ? item.diffs.filter((d: any) => !PROTECTED_FIELDS.has(String(d.field || '').toLowerCase()))
+          : [],
+      })),
+    });
+
     return res.json({
       success: true,
       job_code: `BLK-EDIT-2026-${String(Math.floor(100 + Math.random() * 900))}`,
@@ -482,6 +627,10 @@ async function startServer(options?: { testMode?: boolean }) {
       reason: reason || 'Authorized Bulk Student Data Update',
       processed_count: processed.length,
       items: processed,
+      synchronized_programs: syncedCentral.programs,
+      synchronized_courses: syncedCentral.courses,
+      synchronized_students: syncedCentral.students,
+      synchronized_allocations: syncedCentral.classAllocations,
       timestamp: new Date().toISOString(),
     });
   });
@@ -568,39 +717,297 @@ async function startServer(options?: { testMode?: boolean }) {
     });
   });
 
-  // Rate-Limited Student Login & Account Recovery Endpoint
-  app.post('/api/auth/student-login', (req, res) => {
-    const { identifier, verificationMode, simulateInvalidAttempt } = req.body || {};
-    const cleanIdentifier = String(identifier || '').trim();
-    if (!cleanIdentifier) {
-      return res.status(400).json({ error: 'Student ID or Verified Email is required.' });
+  // ============================================================================
+  // Authoritative Student Authentication, Activation, OTP & Password Endpoints
+  // ============================================================================
+
+  // Sync existing genuine student accounts from Firestore/Context into the backend auth registry
+  app.post('/api/auth/student/sync-directory', (req, res) => {
+    const { accounts = [] } = req.body || {};
+    if (!Array.isArray(accounts)) {
+      return res.status(400).json({ error: 'accounts array is required.' });
+    }
+    const syncedCount = syncStudentAccountsToBackendStore(accounts);
+    return res.json({
+      success: true,
+      synced_count: syncedCount,
+      accounts: getAllSanitizedStudentAuthRecords(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Inspect Student Account Status & External Provider Configuration
+  app.get('/api/auth/student/status', (req, res) => {
+    const identifier = String(req.query.identifier || req.query.studentId || '').trim();
+    const emailProvider = getProviderDeliveryConfigStatus('email');
+    const smsProvider = getProviderDeliveryConfigStatus('sms');
+    if (!identifier) {
+      return res.json({
+        found: false,
+        providers: { email: emailProvider, sms: smsProvider },
+      });
+    }
+    const record = findStudentAuthRecord(identifier);
+    return res.json({
+      found: Boolean(record),
+      account: record ? sanitizeStudentAuthRecord(record) : null,
+      providers: { email: emailProvider, sms: smsProvider },
+      audit_logs: getStudentAuthAuditLogs().slice(0, 20),
+    });
+  });
+
+  // Request a 6-digit Cryptographic One-Time Token (OTP) for Activation, Login, or Password Reset
+  app.post('/api/auth/student/request-otp', (req, res) => {
+    const {
+      studentId,
+      identifier,
+      contactIdentifier,
+      channel = 'email',
+      purpose = 'activation',
+      studentFallbackRecord,
+      bypassCooldownForTests,
+      customExpirySecondsForTests,
+    } = req.body || {};
+
+    const targetId = String(studentId || identifier || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ error: 'Student ID or institutional email is required.' });
     }
 
-    const rateKey = `login:${cleanIdentifier.toUpperCase()}`;
-    const rateStatus = checkAndRecordRateLimit(rateKey);
-    if (!rateStatus.allowed) {
-      return res.status(429).json({
-        error: `Too many login attempts for '${cleanIdentifier}'. Account temporarily rate-limited. Try again in ${rateStatus.retryAfterSeconds}s or contact the Principal / Super Admin.`,
-        locked: true,
+    // If the student was created in client/Firestore before a server restart, register them in the store
+    if (!findStudentAuthRecord(targetId) && studentFallbackRecord?.student_id && studentFallbackRecord?.email) {
+      syncStudentAccountsToBackendStore([studentFallbackRecord]);
+    }
+
+    const result = requestStudentOtpChallenge({
+      studentId: targetId,
+      contactIdentifier,
+      channel: channel === 'sms' ? 'sms' : 'email',
+      purpose:
+        purpose === 'login_otp' || purpose === 'password_reset' ? purpose : 'activation',
+      ipAddress: req.ip || '127.0.0.1',
+      bypassCooldownForTests: Boolean(bypassCooldownForTests),
+      customExpirySecondsForTests:
+        typeof customExpirySecondsForTests === 'number' ? customExpirySecondsForTests : undefined,
+    });
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        error: result.error,
+        errorCode: result.errorCode,
+        retryAfterSeconds: result.retryAfterSeconds,
+      });
+    }
+
+    return res.json(result);
+  });
+
+  // Verify a 6-digit One-Time Token (OTP) or Activation Code (Single-Use Immediate Invalidation)
+  app.post('/api/auth/student/verify-otp', (req, res) => {
+    const { studentId, identifier, otp, code, purpose = 'activation' } = req.body || {};
+    const targetId = String(studentId || identifier || '').trim();
+    const token = String(otp || code || '').trim();
+
+    const result = verifyStudentOtpChallenge({
+      studentId: targetId,
+      otpOrCode: token,
+      purpose:
+        purpose === 'login_otp' || purpose === 'password_reset' ? purpose : 'activation',
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        error: result.error,
+        errorCode: result.errorCode,
+        remainingAttempts: result.remainingAttempts,
+      });
+    }
+
+    return res.json(result);
+  });
+
+  // Complete Student Account Activation (Set Personal Password after OTP/Activation Code Verification)
+  app.post('/api/auth/student/activate', (req, res) => {
+    const {
+      studentId,
+      identifier,
+      contactIdentifier,
+      verificationGrantToken,
+      otpOrActivationCode,
+      newPassword,
+      studentFallbackRecord,
+    } = req.body || {};
+
+    const targetId = String(studentId || identifier || '').trim();
+    if (!findStudentAuthRecord(targetId) && studentFallbackRecord?.student_id && studentFallbackRecord?.email) {
+      syncStudentAccountsToBackendStore([studentFallbackRecord]);
+    }
+
+    const result = completeStudentActivationBackend({
+      studentId: targetId,
+      contactIdentifier,
+      verificationGrantToken,
+      otpOrActivationCode,
+      newPassword: String(newPassword || ''),
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        error: result.error,
+        errorCode: result.errorCode,
+      });
+    }
+
+    return res.json({
+      success: true,
+      account: result.record,
+      sessionToken: result.sessionToken,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Authoritative Student ID & Password (or Single-Use OTP) Login Endpoint
+  app.post('/api/auth/student-login', (req, res) => {
+    const {
+      identifier,
+      studentId,
+      password,
+      otpGrantToken,
+      otpCode,
+      verificationMode,
+      simulateInvalidAttempt,
+      studentFallbackRecord,
+    } = req.body || {};
+    const cleanIdentifier = String(studentId || identifier || '').trim();
+    if (!cleanIdentifier) {
+      return res.status(400).json({
+        error: 'Student ID or Verified Email is required.',
+        errorCode: 'INVALID_STUDENT_ID',
+      });
+    }
+
+    if (!findStudentAuthRecord(cleanIdentifier) && studentFallbackRecord?.student_id && studentFallbackRecord?.email) {
+      syncStudentAccountsToBackendStore([studentFallbackRecord]);
+    }
+
+    // Legacy rate-limit simulation support if explicitly passed by audit diagnostics
+    if (simulateInvalidAttempt) {
+      const rateKey = `login:${cleanIdentifier.toUpperCase()}`;
+      const rateStatus = checkAndRecordRateLimit(rateKey);
+      return res.status(rateStatus.allowed ? 401 : 429).json({
+        error: rateStatus.allowed
+          ? `Invalid credentials. ${rateStatus.remaining} attempt(s) remaining before temporary security lockout.`
+          : `Too many login attempts for '${cleanIdentifier}'. Try again in ${rateStatus.retryAfterSeconds}s.`,
+        locked: !rateStatus.allowed,
+        remainingAttempts: rateStatus.remaining,
         retryAfterSeconds: rateStatus.retryAfterSeconds,
       });
     }
 
-    if (simulateInvalidAttempt) {
-      return res.status(401).json({
-        error: `Invalid credentials. ${rateStatus.remaining} attempt(s) remaining before temporary security lockout.`,
-        remainingAttempts: rateStatus.remaining,
+    const authResult = authenticateStudentCredentialsBackend({
+      identifier: cleanIdentifier,
+      password,
+      otpGrantToken,
+      otpCode,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    if (!authResult.success) {
+      return res.status(authResult.httpStatus).json({
+        authenticated: false,
+        error: authResult.error,
+        errorCode: authResult.errorCode,
+        remainingAttempts: authResult.remainingAttempts,
+        retryAfterSeconds: authResult.retryAfterSeconds,
+        locked: authResult.errorCode === 'ACCOUNT_LOCKED',
       });
     }
 
-    resetRateLimitKey(rateKey);
     return res.json({
       authenticated: true,
-      identifier: cleanIdentifier,
-      verificationMode: verificationMode || 'password',
-      sessionToken: `stu-sess-${crypto.randomBytes(12).toString('hex')}`,
+      identifier: authResult.record?.student_id || cleanIdentifier,
+      verificationMode: verificationMode || (otpGrantToken || otpCode ? 'otp' : 'password'),
+      account: authResult.record,
+      sessionToken: authResult.sessionToken,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Forgot Password / Secure Password Reset via Verified OTP
+  app.post('/api/auth/student/reset-password', (req, res) => {
+    const {
+      studentId,
+      identifier,
+      contactIdentifier,
+      verificationGrantToken,
+      otpCode,
+      newPassword,
+    } = req.body || {};
+
+    const targetId = String(studentId || identifier || '').trim();
+    const result = resetStudentPasswordBackend({
+      studentId: targetId,
+      contactIdentifier,
+      verificationGrantToken,
+      otpCode,
+      newPassword: String(newPassword || ''),
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        error: result.error,
+        errorCode: result.errorCode,
+      });
+    }
+
+    return res.json({
+      success: true,
+      account: result.record,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Authenticated Student Self-Service Password Change
+  app.post('/api/auth/student/change-password', (req, res) => {
+    const { studentId, currentPassword, newPassword } = req.body || {};
+    const result = changeStudentPasswordBackend({
+      studentId: String(studentId || '').trim(),
+      currentPassword: String(currentPassword || ''),
+      newPassword: String(newPassword || ''),
+      ipAddress: req.ip || '127.0.0.1',
+    });
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        error: result.error,
+        errorCode: result.errorCode,
+      });
+    }
+
+    return res.json({
+      success: true,
+      account: result.record,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Student Session Logout & Audit Recording
+  app.post('/api/auth/student/logout', (req, res) => {
+    const { studentId, sessionToken } = req.body || {};
+    const result = logoutStudentSessionBackend({
+      studentId: String(studentId || '').trim(),
+      sessionToken: String(sessionToken || '').trim() || undefined,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    return res.status(result.httpStatus).json(result);
   });
 
   // ============================================================================
@@ -681,7 +1088,68 @@ async function startServer(options?: { testMode?: boolean }) {
     });
   });
 
-  // 3A. Server-Side 7-Level Professor Attendance Filter & Student Roster Validation
+  // 3A-0. Authoritative Central Course, Student Enrolment, Class Allocation & Attendance State Endpoints
+  app.get('/api/attendance/central-sync-state', (_req, res) => {
+    const state = getCentralAttendanceCourseSyncState();
+    return res.json({
+      success: true,
+      programs: state.programs,
+      courses: state.courses,
+      students: state.students,
+      classAllocations: state.classAllocations,
+      attendanceRecords: state.attendanceRecords,
+      updatedAt: state.updatedAt,
+      officialServerDateIST: getCollegeDateIST(),
+    });
+  });
+
+  app.post('/api/attendance/sync-course-records', (req, res) => {
+    const {
+      actorRole,
+      actorStaffId,
+      actorOrgId,
+      targetOrganizationId,
+      students,
+      programs,
+      courses,
+      classAllocations,
+      studentUpdates,
+    } = req.body || {};
+
+    // Enforce RBAC whenever explicit student/course updates are requested
+    if (Array.isArray(studentUpdates) && studentUpdates.length > 0) {
+      const perm = verifyBulkStudentEditPermission(
+        actorRole,
+        actorStaffId,
+        actorOrgId,
+        targetOrganizationId
+      );
+      if (!perm.authorized) {
+        return res.status(perm.status || 403).json({ error: perm.error });
+      }
+    }
+
+    const updatedStore = syncCentralCourseAndStudentRecordsBackend({
+      students,
+      programs,
+      courses,
+      classAllocations,
+      studentUpdates,
+    });
+
+    return res.json({
+      success: true,
+      programs: updatedStore.programs,
+      courses: updatedStore.courses,
+      students: updatedStore.students,
+      classAllocations: updatedStore.classAllocations,
+      attendanceRecords: updatedStore.attendanceRecords,
+      updatedAt: updatedStore.updatedAt,
+      officialServerDateIST: getCollegeDateIST(),
+    });
+  });
+
+  // 3A. Server-Side 8-Level Professor Attendance Filter & Student Roster Validation
   app.post('/api/attendance/filter-roster', (req, res) => {
     const featCheck = enforceServerFeatureEnabled('feature.attendance.viewing');
     if (!featCheck.allowed) {
@@ -696,13 +1164,44 @@ async function startServer(options?: { testMode?: boolean }) {
       students = [],
     } = req.body || {};
 
+    const centralState = getCentralAttendanceCourseSyncState();
+
+    // Merge central backend students and allocations with any payload overrides,
+    // ensuring central backend updates (bulk uploads & course updates) are always present
+    const studentMap = new Map<string, any>();
+    for (const s of students) {
+      if (s?.student_id) studentMap.set(String(s.student_id).trim().toUpperCase(), s);
+    }
+    for (const s of centralState.students) {
+      if (s?.student_id) studentMap.set(String(s.student_id).trim().toUpperCase(), s);
+    }
+    const mergedStudents = Array.from(studentMap.values());
+
+    const allocMap = new Map<string, any>();
+    for (const a of centralState.classAllocations) {
+      if (a?.id) allocMap.set(a.id, a);
+    }
+    for (const a of classAllocations) {
+      if (a?.id) allocMap.set(a.id, a);
+    }
+    const mergedSync = synchronizeCentralCoursesAndAllocations({
+      students: mergedStudents,
+      programs: centralState.programs,
+      courses: centralState.courses,
+      classAllocations: Array.from(allocMap.values()),
+      faculty: centralState.faculty,
+    });
+
+    const effectiveAllocations = mergedSync.classAllocations;
+    const effectiveStudents = mergedSync.students;
+
     const validation = validateAttendanceFilterSelection({
       actorRole,
       actorStaffId,
       actorDepartment,
       selection,
-      classAllocations,
-      students,
+      classAllocations: effectiveAllocations,
+      students: effectiveStudents,
     });
 
     if (!validation.authorized) {
@@ -717,7 +1216,7 @@ async function startServer(options?: { testMode?: boolean }) {
       actorRole,
       actorStaffId,
       actorDepartment,
-      classAllocations,
+      classAllocations: effectiveAllocations,
     });
     const cascade = computeDependentAttendanceFilterCascade({
       assignedAllocations,
@@ -733,11 +1232,15 @@ async function startServer(options?: { testMode?: boolean }) {
       students: validation.enrolledStudents || validation.matchedStudents || [],
       matchedStudents: validation.matchedStudents || validation.enrolledStudents || [],
       matchedStudentIds: (validation.matchedStudents || validation.enrolledStudents || []).map((s) => s.student_id),
+      centralPrograms: mergedSync.programs,
+      centralCourses: mergedSync.courses,
       cascade: {
+        courseOptions: cascade.courseOptions,
         academicYears: cascade.academicYears,
         programs: cascade.programs,
         yearsOfStudy: cascade.yearsOfStudy,
         semesters: cascade.semesters,
+        departments: cascade.departments,
         sections: cascade.sections,
         subjects: cascade.subjects,
         resolvedSelection: cascade.resolvedSelection,
@@ -963,7 +1466,7 @@ async function startServer(options?: { testMode?: boolean }) {
     });
   });
 
-  // 3. Professor-Controlled Attendance Submission (Trusted Server Date IST + 7-Level Class Allocation Check)
+  // 3. Professor-Controlled Attendance Submission (Trusted Server Date IST + 8-Level Class Allocation Check + Duplicate Prevention)
   app.post('/api/attendance/submit', (req, res) => {
     const featCheck = enforceServerFeatureEnabled('feature.attendance.submission');
     if (!featCheck.allowed) {
@@ -975,17 +1478,35 @@ async function startServer(options?: { testMode?: boolean }) {
       courseId,
       classDate,
       academicYear,
+      programId,
       program,
       yearOfStudy,
       semester,
+      department,
       section,
       allocationId,
       studentIds = [],
+      records = [],
       students = [],
       courses = [],
       classAllocations = [],
       existingRecords = [],
+      preventDuplicateSubmission = true,
     } = req.body || {};
+
+    const centralState = getCentralAttendanceCourseSyncState();
+    const effectiveStudents =
+      Array.isArray(students) && students.length > 0 ? students : centralState.students;
+    const effectiveCourses =
+      Array.isArray(courses) && courses.length > 0 ? courses : centralState.courses;
+    const effectiveAllocations =
+      Array.isArray(classAllocations) && classAllocations.length > 0
+        ? classAllocations
+        : centralState.classAllocations;
+    const effectiveExistingRecords =
+      Array.isArray(existingRecords) && existingRecords.length > 0
+        ? existingRecords
+        : centralState.attendanceRecords;
 
     const validation = validateProfessorAttendanceSubmission({
       actorRole,
@@ -999,10 +1520,10 @@ async function startServer(options?: { testMode?: boolean }) {
       section,
       allocationId,
       studentIds,
-      students,
-      courses,
-      classAllocations,
-      existingRecords,
+      students: effectiveStudents,
+      courses: effectiveCourses,
+      classAllocations: effectiveAllocations,
+      existingRecords: effectiveExistingRecords,
       serverNow: new Date(),
     });
 
@@ -1018,6 +1539,33 @@ async function startServer(options?: { testMode?: boolean }) {
       ? `${matchedAlloc.id}:${validation.officialServerDateIST}`
       : `${courseId}:${validation.officialServerDateIST}`;
 
+    let persistedRecords: any[] = [];
+    if (matchedAlloc && (studentIds.length > 0 || (Array.isArray(records) && records.length > 0))) {
+      const saveResult = recordAttendanceSubmissionBackend({
+        actorStaffId: actorStaffId || matchedAlloc.professor_id,
+        allocation: {
+          ...matchedAlloc,
+          program_id: matchedAlloc.program_id || programId,
+          program: matchedAlloc.program || program || matchedAlloc.course_name,
+          department: matchedAlloc.department || department || 'School of Computing',
+        },
+        classDate: validation.officialServerDateIST,
+        sessionId,
+        studentIds,
+        records: Array.isArray(records) && records.length > 0 ? records : undefined,
+        preventDuplicateSubmission: Boolean(preventDuplicateSubmission),
+      });
+
+      if (!saveResult.success) {
+        return res.status(saveResult.status).json({
+          error: saveResult.error,
+          errorCode: saveResult.errorCode,
+          officialServerDateIST: validation.officialServerDateIST,
+        });
+      }
+      persistedRecords = saveResult.savedRecords || [];
+    }
+
     return res.json({
       success: true,
       officialServerDateIST: validation.officialServerDateIST,
@@ -1025,14 +1573,17 @@ async function startServer(options?: { testMode?: boolean }) {
       subject_id: matchedAlloc?.course_id || validation.course?.id || courseId,
       course_code: validation.course?.course_code || matchedAlloc?.course_code,
       subject_code: matchedAlloc?.course_code || validation.course?.course_code,
+      program_id: matchedAlloc?.program_id || programId,
+      program: matchedAlloc?.program || program,
+      department: matchedAlloc?.department || department,
       allocation_id: matchedAlloc?.id,
       session_id: sessionId,
       academic_year: matchedAlloc?.academic_year || academicYear || '2026-2027',
-      program: matchedAlloc?.program || program,
       year_of_study: matchedAlloc?.year_of_study || yearOfStudy,
       semester: matchedAlloc?.semester || semester,
       section: matchedAlloc?.section || section,
       professor_id: actorStaffId || matchedAlloc?.professor_id,
+      saved_records: persistedRecords,
       verified_at: new Date().toISOString(),
     });
   });
@@ -1908,7 +2459,23 @@ async function startServer(options?: { testMode?: boolean }) {
     });
   });
 
-  // 100-Point Comprehensive Bug, Security, Invariant & Edge-Case Audit Endpoint
+  // 500-Point Comprehensive Bug, Security, Invariant & Edge-Case Audit Endpoints (plus 100-Point alias)
+  app.post('/api/governance/bug-audit-500', (_req, res) => {
+    const report = runComprehensive500BugAudit();
+    return res.json({
+      success: report.failedCount === 0,
+      ...report,
+    });
+  });
+
+  app.get('/api/governance/bug-audit-500', (_req, res) => {
+    const report = runComprehensive500BugAudit();
+    return res.json({
+      success: report.failedCount === 0,
+      ...report,
+    });
+  });
+
   app.post('/api/governance/bug-audit-100', (_req, res) => {
     const report = runComprehensive100BugAudit();
     return res.json({
@@ -2346,6 +2913,28 @@ Rules:
     }
   });
 
+  if (process.env.NODE_ENV !== 'production' && !isTestMode) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true' ? true : false,
+        watch:
+          process.env.DISABLE_HMR === 'true'
+            ? null
+            : { ignored: ['**/node_modules/**', '**/.git/**', '**/dist/**'] },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else if (process.env.NODE_ENV === 'production' && !isTestMode) {
+    const distPath = path.join(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
   if (!isTestMode) {
     const httpServer = app.listen(PORT, '0.0.0.0', () => {
       console.log(`  ➜  Local:   http://localhost:${PORT}/`);
@@ -2358,34 +2947,6 @@ Rules:
       } else {
         console.error('Server listen error:', err);
       }
-    });
-  }
-
-  if (process.env.NODE_ENV !== 'production' && !isTestMode) {
-    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
-      createViteServer({
-        server: {
-          middlewareMode: true,
-          hmr: false,
-          watch: process.env.DISABLE_HMR === 'true' ? null : { ignored: ['**/node_modules/**', '**/.git/**', '**/dist/**'] },
-        },
-        appType: 'spa',
-      })
-    );
-    app.use(async (req, res, next) => {
-      try {
-        const vite = await vitePromise;
-        vite.middlewares(req, res, next);
-      } catch (err) {
-        next(err);
-      }
-    });
-    await vitePromise;
-  } else if (process.env.NODE_ENV === 'production' && !isTestMode) {
-    const distPath = path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 

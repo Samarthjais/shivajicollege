@@ -75,8 +75,8 @@ export const OperationsHubModule: React.FC = () => {
     setActiveModuleSubTab(tab);
   };
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedBorrowerId, setSelectedBorrowerId] = useState<string>(students[0]?.id || 'stu-3');
-  const [selectedRoomStudentId, setSelectedRoomStudentId] = useState<string>(students[0]?.id || 'stu-3');
+  const [selectedBorrowerId, setSelectedBorrowerId] = useState<string>(students[0]?.id || '');
+  const [selectedRoomStudentId, setSelectedRoomStudentId] = useState<string>(students[0]?.id || '');
 
   useEffect(() => {
     if (students.length > 0 && !students.some((s) => s.id === selectedBorrowerId)) {

@@ -295,15 +295,15 @@ export const CourseValidationService: React.FC<CourseValidationServiceProps> = (
       }
 
       // 3. Search query filter
-      if (diagnosticSearchQuery.trim()) {
+      if ((diagnosticSearchQuery || '').trim()) {
         const q = diagnosticSearchQuery.trim().toLowerCase();
         const matches =
-          diag.student_id.toLowerCase().includes(q) ||
-          diag.student_name.toLowerCase().includes(q) ||
-          diag.raw_course_input.toLowerCase().includes(q) ||
-          diag.raw_department_input.toLowerCase().includes(q) ||
-          diag.validation.reasonBadgeLabel.toLowerCase().includes(q) ||
-          (diag.validation.canonicalCourseCode || '').toLowerCase().includes(q);
+          String(diag.student_id ?? '').toLowerCase().includes(q) ||
+          String(diag.student_name ?? '').toLowerCase().includes(q) ||
+          String(diag.raw_course_input ?? '').toLowerCase().includes(q) ||
+          String(diag.raw_department_input ?? '').toLowerCase().includes(q) ||
+          String(diag.validation?.reasonBadgeLabel ?? '').toLowerCase().includes(q) ||
+          String(diag.validation?.canonicalCourseCode ?? '').toLowerCase().includes(q);
         if (!matches) return false;
       }
 

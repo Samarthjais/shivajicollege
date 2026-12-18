@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "test:acceptance": "tsx tests/studentPortalAcceptance.test.ts",
     "cf:build": "vite build",
     "cf:preview": "npm run build && npx wrangler pages dev dist",
     "cf:deploy": "npm run build && npx wrangler pages deploy dist --project-name=shivaji-college-erp-pro"

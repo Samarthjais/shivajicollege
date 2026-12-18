@@ -135,12 +135,16 @@ export const AwesomebarModal: React.FC = () => {
     const results: any[] = [];
 
     // Fee Invoices matching (always available to Accounts and authorized roles)
-    feeInvoices.forEach((fi) => {
-      if (fi.name.toLowerCase().includes(q) || fi.student_name.toLowerCase().includes(q)) {
+    (feeInvoices || []).forEach((fi) => {
+      if (!fi || typeof fi !== 'object') return;
+      const fiName = String(fi.name ?? '');
+      const fiStudent = String(fi.student_name ?? '');
+      const safeTotal = Number.isFinite(Number(fi.grand_total)) ? Number(fi.grand_total) : 0;
+      if (fiName.toLowerCase().includes(q) || fiStudent.toLowerCase().includes(q)) {
         results.push({
           type: 'record',
-          label: fi.name,
-          sub: `Tuition Statement - ${fi.student_name} (₹${fi.grand_total.toLocaleString('en-IN')}) • ${fi.status}`,
+          label: fiName || 'Fee Statement',
+          sub: `Tuition Statement - ${fiStudent} (₹${safeTotal.toLocaleString('en-IN')}) • ${fi.status || 'Draft'}`,
           ws: 'fees',
           doc: 'Fee Invoice',
           id: fi.id,
@@ -151,12 +155,20 @@ export const AwesomebarModal: React.FC = () => {
 
     if (currentRole !== 'accounts') {
       // Students matching (already role-scoped in ERPContext)
-      students.forEach((s) => {
-        if (s.name.toLowerCase().includes(q) || s.student_id.toLowerCase().includes(q) || s.program.toLowerCase().includes(q)) {
+      (students || []).forEach((s) => {
+        if (!s || typeof s !== 'object') return;
+        const sName = String(s.name ?? '');
+        const sId = String(s.student_id ?? '');
+        const sProg = String(s.program ?? s.course ?? '');
+        if (
+          sName.toLowerCase().includes(q) ||
+          sId.toLowerCase().includes(q) ||
+          sProg.toLowerCase().includes(q)
+        ) {
           results.push({
             type: 'record',
-            label: s.name,
-            sub: `${s.student_id} • ${s.program} (GPA: ${s.gpa})`,
+            label: sName || sId,
+            sub: `${sId} • ${sProg} (GPA: ${Number.isFinite(Number(s.gpa)) ? Number(s.gpa).toFixed(2) : '0.00'})`,
             ws: currentRole === 'parent' ? 'parent_portal' : 'students',
             doc: 'Student',
             id: s.id,
@@ -166,12 +178,20 @@ export const AwesomebarModal: React.FC = () => {
       });
 
       // Courses matching (already role-scoped in ERPContext)
-      courses.forEach((c) => {
-        if (c.course_code.toLowerCase().includes(q) || c.course_name.toLowerCase().includes(q) || c.instructor.toLowerCase().includes(q)) {
+      (courses || []).forEach((c) => {
+        if (!c || typeof c !== 'object') return;
+        const cCode = String(c.course_code ?? '');
+        const cName = String(c.course_name ?? '');
+        const cInst = String(c.instructor ?? '');
+        if (
+          cCode.toLowerCase().includes(q) ||
+          cName.toLowerCase().includes(q) ||
+          cInst.toLowerCase().includes(q)
+        ) {
           results.push({
             type: 'record',
-            label: `${c.course_code}: ${c.course_name}`,
-            sub: `${c.instructor} • ${c.room} (${c.enrolled_count}/${c.max_capacity} enrolled)`,
+            label: `${cCode}: ${cName}`,
+            sub: `${cInst} • ${c.room || 'TBA'} (${c.enrolled_count ?? 0}/${c.max_capacity ?? 0} enrolled)`,
             ws: 'academics',
             doc: 'Course',
             id: c.id,
@@ -183,12 +203,20 @@ export const AwesomebarModal: React.FC = () => {
 
     // Faculty & Campus Assets matching (restricted to authorized non-student/non-parent/non-accounts roles)
     if (isAdminOrStaff) {
-      faculty.forEach((f) => {
-        if (f.name.toLowerCase().includes(q) || f.department.toLowerCase().includes(q) || f.faculty_id.toLowerCase().includes(q)) {
+      (faculty || []).forEach((f) => {
+        if (!f || typeof f !== 'object') return;
+        const fName = String(f.name ?? '');
+        const fDept = String(f.department ?? '');
+        const fId = String(f.faculty_id ?? '');
+        if (
+          fName.toLowerCase().includes(q) ||
+          fDept.toLowerCase().includes(q) ||
+          fId.toLowerCase().includes(q)
+        ) {
           results.push({
             type: 'record',
-            label: `${f.title} ${f.name}`,
-            sub: `${f.department} • Office: ${f.office}`,
+            label: `${f.title || ''} ${fName}`.trim(),
+            sub: `${fDept} • Office: ${f.office || 'Main Block'}`,
             ws: 'faculty',
             doc: 'Faculty',
             id: f.id,
@@ -197,12 +225,21 @@ export const AwesomebarModal: React.FC = () => {
         }
       });
 
-      campusAssets.forEach((a) => {
-        if (a.asset_code.toLowerCase().includes(q) || a.asset_name.toLowerCase().includes(q) || a.location.toLowerCase().includes(q)) {
+      (campusAssets || []).forEach((a) => {
+        if (!a || typeof a !== 'object') return;
+        const aCode = String(a.asset_code ?? '');
+        const aName = String(a.asset_name ?? '');
+        const aLoc = String(a.location ?? '');
+        const safeVal = Number.isFinite(Number(a.valuation)) ? Number(a.valuation) : 0;
+        if (
+          aCode.toLowerCase().includes(q) ||
+          aName.toLowerCase().includes(q) ||
+          aLoc.toLowerCase().includes(q)
+        ) {
           results.push({
             type: 'record',
-            label: a.asset_name,
-            sub: `${a.asset_code} • ${a.location} (₹${a.valuation.toLocaleString('en-IN')})`,
+            label: aName || aCode,
+            sub: `${aCode} • ${aLoc} (₹${safeVal.toLocaleString('en-IN')})`,
             ws: 'assets',
             doc: 'Campus Asset',
             id: a.id,

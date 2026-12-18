@@ -4,7 +4,16 @@
  */
 
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  updatePassword,
+  signOut,
+} from 'firebase/auth';
 import { getFirestore, doc, setDoc, getDoc, getDocFromServer, collection, addDoc, onSnapshot } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -79,6 +88,31 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 export async function signInWithGooglePopup() {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function signInWithFirebaseEmail(email: string, password: string) {
+  const result = await signInWithEmailAndPassword(auth, email, password);
+  return result.user;
+}
+
+export async function registerOrSignInStudentFirebase(email: string, password: string) {
+  try {
+    const result = await signInWithEmailAndPassword(auth, email, password);
+    return result.user;
+  } catch {
+    const created = await createUserWithEmailAndPassword(auth, email, password);
+    return created.user;
+  }
+}
+
+export async function updateCurrentStudentFirebasePassword(newPassword: string) {
+  if (auth.currentUser) {
+    await updatePassword(auth.currentUser, newPassword);
+  }
+}
+
+export async function sendFirebasePasswordReset(email: string) {
+  await sendPasswordResetEmail(auth, email);
 }
 
 export async function signOutFirebase() {

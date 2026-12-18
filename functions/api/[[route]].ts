@@ -60,46 +60,32 @@ export interface CloudflarePagesEnv {
 
 export interface CloudflarePagesContext {
   request: Request & { cf?: { colo?: string; country?: string } };
-  env: CloudflarePagesEnv;
-  params: { route?: string | string[] };
+  env?: CloudflarePagesEnv;
+  params?: { route?: string | string[] };
+  waitUntil?: (promise: Promise<unknown>) => void;
+  next?: () => Promise<Response>;
 }
 
-// Edge-local state (per isolate lifetime) with deterministic defaults
-let edgeFeatureFlags: Record<string, FeatureControlItem> = buildDefaultFeatureFlagsMap();
-const edgeSnapshots: FeatureConfigurationSnapshot[] = [
-  {
-    id: 'snap-edge-baseline',
-    snapshotCode: 'CFG-SNAP-EDGE-001',
-    label: 'Cloudflare Edge Institutional Baseline (All 21 Modules Operational)',
-    versionLabel: 'v1.0 (Edge Default)',
-    createdAt: '2026-10-28T09:00:00.000Z',
-    createdBy: 'SUPER-ADMIN-01',
-    createdByName: 'Samarth Jaiswal (Super Admin)',
-    reason: 'Initial Cloudflare Edge baseline feature configuration',
-    flags: buildDefaultFeatureFlagsMap(),
-  },
-];
-const edgeFeatureAuditLogs: FeatureControlAuditEntry[] = [];
-let edgeTimelineIncidents = buildInitialSecurityAuditTimelineIncidents();
-let edgeActiveScanReport = runFullStackCodebaseHealthScan();
-let edgeLastBatchTransaction: BatchRemediationTransaction | null = null;
+const EDGE_CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Actor-Role, X-Actor-Id',
+  'X-ERP-Edge-Runtime': 'Cloudflare-Pages-Functions',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store, no-cache, must-revalidate',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
-      'X-ERP-Edge-Runtime': 'Cloudflare-Pages-Functions',
+      ...EDGE_CORS_HEADERS,
       ...(extraHeaders || {}),
     },
   });
 }
 
-async function parseJsonBody(request: Request): Promise<Record<string, any>> {
+async function parseJsonBody(request: Request): Promise<any> {
   try {
     const text = await request.text();
     if (!text) return {};
@@ -109,33 +95,74 @@ async function parseJsonBody(request: Request): Promise<Record<string, any>> {
   }
 }
 
+// Edge Isolate State
+let edgeFeatureFlags: Record<string, FeatureControlItem> = buildDefaultFeatureFlagsMap();
+const edgeSnapshots: FeatureConfigurationSnapshot[] = [
+  {
+    id: 'snap-edge-baseline',
+    snapshotCode: 'CFG-SNAP-EDGE-001',
+    label: 'Cloudflare Edge Production Baseline (All 21 Modules Operational)',
+    versionLabel: 'v1.0 (Edge Default)',
+    createdAt: '2026-10-28T09:00:00.000Z',
+    createdBy: 'SUPER-ADMIN-01',
+    createdByName: 'Samarth Jaiswal (Super Admin)',
+    reason: 'Initial Cloudflare Edge baseline institutional feature configuration',
+    flags: buildDefaultFeatureFlagsMap(),
+  },
+];
+const edgeFeatureAuditLogs: FeatureControlAuditEntry[] = [];
+let edgeTimelineIncidents = buildInitialSecurityAuditTimelineIncidents();
+let edgeActiveScanReport = runFullStackCodebaseHealthScan();
+let edgeLastBatchTransaction: BatchRemediationTransaction | null = null;
+
+const AUTHORIZED_ORGANIZATIONS: Record<string, string[]> = {
+  super_admin: ['ORG-DU-SHIVAJI', 'ORG-DU-NORTH-CAMPUS'],
+  principal: ['ORG-DU-SHIVAJI'],
+  college_admin: ['ORG-DU-SHIVAJI'],
+  staff: ['ORG-DU-SHIVAJI'],
+  hod: ['ORG-DU-SHIVAJI'],
+};
+
 export const onRequest = async (context: CloudflarePagesContext): Promise<Response> => {
   const { request, env } = context;
   const method = request.method.toUpperCase();
 
   if (method === 'OPTIONS') {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
-        'X-ERP-Edge-Runtime': 'Cloudflare-Pages-Functions',
-      },
-    });
+    return new Response(null, { status: 204, headers: EDGE_CORS_HEADERS });
   }
 
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
-  const edgeColo = request.cf?.colo ? `${request.cf.colo} (Cloudflare Edge)` : 'CF-EDGE-GLOBAL';
+  const colo = request.cf?.colo ? `${request.cf.colo} (Cloudflare Edge)` : 'DEL (New Delhi Cloudflare Edge)';
 
   // 1. GET /api/health
   if (method === 'GET' && pathname === '/api/health') {
     return jsonResponse({
       status: 'ok',
-      service: 'Shivaji College (University of Delhi) ERP Pro',
+      service: env?.INSTITUTION_NAME || 'Shivaji College (University of Delhi) ERP Pro',
       runtime: 'cloudflare-pages-edge',
-      edgeColo,
+      edgeColo: colo,
+      firestoreDatabaseId:
+        env?.FIRESTORE_DATABASE_ID ||
+        'ai-studio-shivajicollegeer-2f1060ed-2329-413f-80bb-8ece045b49b0',
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // 1B. GET /api/live-status
+  if (method === 'GET' && pathname === '/api/live-status') {
+    return jsonResponse({
+      status: 'live',
+      service: env?.INSTITUTION_NAME || 'Shivaji College (University of Delhi) ERP Pro',
+      runtime: 'cloudflare-pages-edge',
+      edgeColo: colo,
+      firestoreProjectId: 'gen-lang-client-0468482154',
+      firestoreDatabaseId:
+        env?.FIRESTORE_DATABASE_ID ||
+        'ai-studio-shivajicollegeer-2f1060ed-2329-413f-80bb-8ece045b49b0',
+      sharedAppUrl: 'https://ais-pre-d5nsjlpjhx53muoafemnlg-427088604231.asia-east1.run.app',
+      devAppUrl: 'https://ais-dev-d5nsjlpjhx53muoafemnlg-427088604231.asia-east1.run.app',
+      cloudflarePagesProject: 'shivaji-college-erp-pro',
       timestamp: new Date().toISOString(),
     });
   }
@@ -144,7 +171,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
   if (method === 'GET' && pathname === '/api/cloudflare/readiness') {
     const report = buildCloudflareReadinessReport({
       detectedRuntime: 'cloudflare-pages-edge',
-      edgeColo,
+      edgeColo: colo,
       geminiEdgeMode: 'REST_FETCH_EDGE_SAFE',
     });
     return jsonResponse({
@@ -161,57 +188,65 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
       body;
 
     if (action === 'student_management_admin') {
-      const authorized = role === 'super_admin' || role === 'principal';
-      return jsonResponse(
-        {
-          authorized,
-          scope: authorized ? 'STUDENT_MANAGEMENT_AUTHORIZED' : 'FORBIDDEN',
-          reason: authorized
-            ? undefined
-            : 'Access Denied: Only authorized Super Admins and Principals may access Student Management.',
-          organizationId: organizationId || 'ORG-DU-SHIVAJI',
-          verifiedAt: new Date().toISOString(),
-        },
-        authorized ? 200 : 403
-      );
-    }
-
-    const isAdmin = ['super_admin', 'college_admin', 'principal'].includes(role);
-    const isAuditor = role === 'auditor';
-    if (isAuditor && action === 'write') {
-      return jsonResponse(
-        {
-          authorized: false,
-          reason: 'Statutory Auditor role is strictly read-only across all modules.',
-        },
-        403
-      );
-    }
-    if (isAdmin) {
-      return jsonResponse({ authorized: true, scope: 'INSTITUTION_WIDE' });
-    }
-    if (role === 'student' || role === 'parent') {
-      const allowed = !targetOwnerId || targetOwnerId === studentId;
+      const resolvedTargetOrg = organizationId || 'ORG-DU-SHIVAJI';
+      const allowed =
+        (role === 'super_admin' || role === 'principal') &&
+        (AUTHORIZED_ORGANIZATIONS[role] || []).includes(resolvedTargetOrg);
       return jsonResponse(
         {
           authorized: allowed,
-          scope: allowed ? 'SELF_STUDENT_RECORD' : 'FORBIDDEN',
+          scope: allowed ? 'STUDENT_MANAGEMENT_AUTHORIZED' : 'FORBIDDEN',
+          verifiedAt: new Date().toISOString(),
         },
         allowed ? 200 : 403
       );
     }
-    const allowedStaff = !targetAssignedStaffId || targetAssignedStaffId === staffId;
-    return jsonResponse(
-      {
-        authorized: allowedStaff,
-        scope: allowedStaff ? 'ASSIGNED_STAFF_RECORD' : 'FORBIDDEN',
-      },
-      allowedStaff ? 200 : 403
-    );
+
+    const isAdmin = ['super_admin', 'college_admin', 'principal'].includes(role);
+    if (isAdmin) {
+      return jsonResponse({
+        authorized: true,
+        scope: 'INSTITUTIONAL_ADMIN',
+        verifiedAt: new Date().toISOString(),
+      });
+    }
+
+    if (role === 'auditor') {
+      const readOnlyAllowed = action === 'read' || action === 'export';
+      return jsonResponse({
+        authorized: readOnlyAllowed,
+        scope: 'READ_ONLY_AUDITOR',
+        verifiedAt: new Date().toISOString(),
+      });
+    }
+
+    if (role === 'student' || role === 'parent') {
+      const isSelfRecord = Boolean(studentId && targetOwnerId && studentId === targetOwnerId);
+      const allowedAction =
+        role === 'parent'
+          ? ['read', 'pay_fee'].includes(action)
+          : ['read', 'pay_fee', 'update_self'].includes(action);
+      return jsonResponse({
+        authorized: isSelfRecord && allowedAction,
+        scope: role === 'parent' ? 'PARENT_WARD_READONLY' : 'STUDENT_SELF_SERVICE',
+        verifiedAt: new Date().toISOString(),
+      });
+    }
+
+    const isAssigned =
+      Boolean(staffId) && (staffId === targetAssignedStaffId || staffId === targetOwnerId);
+    return jsonResponse({
+      authorized: isAssigned,
+      scope: 'STAFF_INDIVIDUAL_WORK_ISOLATION',
+      verifiedAt: new Date().toISOString(),
+    });
   }
 
-  // 4. GET /api/feature-controls
-  if (method === 'GET' && pathname === '/api/feature-controls') {
+  // 4. GET /api/feature-controls or /api/feature-control/config
+  if (
+    method === 'GET' &&
+    (pathname === '/api/feature-controls' || pathname === '/api/feature-control/config')
+  ) {
     return jsonResponse({
       success: true,
       flags: edgeFeatureFlags,
@@ -221,7 +256,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  // 5. POST /api/feature-controls/update & /api/feature-control/update
+  // 5. POST /api/feature-controls/update or /api/feature-control/update
   if (
     method === 'POST' &&
     (pathname === '/api/feature-controls/update' || pathname === '/api/feature-control/update')
@@ -235,20 +270,21 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
       currentFlags: edgeFeatureFlags,
       updates: body.updates || [],
       reason: body.reason || 'Cloudflare Edge feature flag update',
-      actionType: body.actionType || 'SINGLE_TOGGLE',
     });
-    if (!result.authorized || !result.updatedFlags || !result.auditEntry) {
+    if (!result.authorized) {
       return jsonResponse({ error: result.error }, result.status);
     }
-    edgeFeatureFlags = result.updatedFlags;
-    edgeFeatureAuditLogs.unshift(result.auditEntry);
+    if (result.updatedFlags) {
+      edgeFeatureFlags = result.updatedFlags;
+    }
+    if (result.auditEntry) {
+      edgeFeatureAuditLogs.unshift(result.auditEntry);
+    }
     return jsonResponse({
       success: true,
       flags: edgeFeatureFlags,
-      changes: result.changes || [],
-      affectedDependents: result.affectedDependents || [],
-      auditEntry: result.auditEntry,
       snapshots: edgeSnapshots,
+      auditEntry: result.auditEntry,
       timestamp: new Date().toISOString(),
     });
   }
@@ -256,7 +292,10 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
   // 6. POST /api/student-portal/resolve
   if (method === 'POST' && pathname === '/api/student-portal/resolve') {
     if (!isFeatureOperational('feature.student_portal.dashboard', edgeFeatureFlags, false)) {
-      return jsonResponse({ error: FRIENDLY_FEATURE_UNAVAILABLE_MESSAGE, featureDisabled: true }, 503);
+      return jsonResponse(
+        { error: FRIENDLY_FEATURE_UNAVAILABLE_MESSAGE, featureDisabled: true },
+        503
+      );
     }
     const body = await parseJsonBody(request);
     const result = resolveStudentPortalProfile({
@@ -355,7 +394,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  // 9. POST /api/attendance/mark & /api/attendance/submit
+  // 9. POST /api/attendance/mark or /api/attendance/submit
   if (
     method === 'POST' &&
     (pathname === '/api/attendance/mark' || pathname === '/api/attendance/submit')
@@ -381,10 +420,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
     });
     if (!validation.authorized) {
       return jsonResponse(
-        {
-          error: validation.error,
-          officialServerDateIST: validation.officialServerDateIST,
-        },
+        { error: validation.error, officialServerDateIST: validation.officialServerDateIST },
         validation.status
       );
     }
@@ -392,7 +428,6 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
       success: true,
       officialServerDateIST: validation.officialServerDateIST,
       allocation: validation.allocation,
-      course: validation.course,
       timestamp: new Date().toISOString(),
     });
   }
@@ -431,7 +466,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
       verifierName: body.verifierName,
       invoice: body.invoice,
       decision: body.decision,
-      remarks: body.remarks || body.rejectionReason,
+      remarks: body.remarks,
       existingReceipts: body.existingReceipts || [],
     });
     if (!validation.authorized) {
@@ -451,11 +486,11 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
     const validation = validateExamMarksSubmission({
       actorRole: body.actorRole,
       actorStaffId: body.actorStaffId,
-      actorName: body.actorName || 'Faculty Examiner',
+      actorName: body.actorName || 'Faculty',
       studentId: body.studentId,
       studentName: body.studentName || 'Student',
       courseId: body.courseId,
-      semester: body.semester || 'Semester 3',
+      semester: body.semester || 'Fall 2026',
       internalMarks: Number(body.internalMarks),
       midtermMarks: Number(body.midtermMarks),
       finalMarks: Number(body.finalMarks),
@@ -473,8 +508,8 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  // 13. GET /api/governance/bug-audit-100
-  if (method === 'GET' && pathname === '/api/governance/bug-audit-100') {
+  // 13. GET or POST /api/governance/bug-audit-100
+  if (pathname === '/api/governance/bug-audit-100') {
     const report = runComprehensive100BugAudit();
     return jsonResponse({
       success: report.failedCount === 0,
@@ -516,7 +551,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
     const target = edgeTimelineIncidents.find((i) => i.incidentId === body.incidentId);
     if (!target) {
       return jsonResponse(
-        { success: false, error: `Security Audit Timeline incident '${body.incidentId}' not found.` },
+        { success: false, error: `Incident '${body.incidentId}' not found.` },
         404
       );
     }
@@ -560,7 +595,7 @@ export const onRequest = async (context: CloudflarePagesContext): Promise<Respon
       ? report.findings.filter((f) => f.findingCode === body.findingCode)
       : report.findings;
     if (targetFindings.length === 0) {
-      return jsonResponse({ error: `Codebase finding '${body.findingCode}' not found.` }, 404);
+      return jsonResponse({ error: `Finding '${body.findingCode}' not found.` }, 404);
     }
     const syncedIncidents = [];
     const signedAuditEntries = [];

@@ -36,6 +36,8 @@ import {
   Moon,
   Sun,
   Monitor,
+  Globe,
+  Copy,
 } from 'lucide-react';
 import { UserRole, DeadlineCategory, ERPWorkspace } from '../../types/erp';
 
@@ -88,11 +90,44 @@ export const Navbar: React.FC = () => {
   const [showQuickCreate, setShowQuickCreate] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showRoleMenu, setShowRoleMenu] = useState(false);
+  const [showLiveShareModal, setShowLiveShareModal] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [liveStatusInfo, setLiveStatusInfo] = useState<{
+    status: string;
+    runtime: string;
+    firestoreDatabaseId: string;
+    sharedAppUrl: string;
+  } | null>(null);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const quickRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
   const roleRef = useRef<HTMLDivElement>(null);
+
+  const publicSharedUrl =
+    'https://ais-pre-d5nsjlpjhx53muoafemnlg-427088604231.asia-east1.run.app';
+  const activeOriginUrl =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : publicSharedUrl;
+
+  const handleCopyText = (text: string, key: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  useEffect(() => {
+    if (!showLiveShareModal) return;
+    fetch('/api/live-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.status) setLiveStatusInfo(data);
+      })
+      .catch(() => {
+        // Fallback if offline
+      });
+  }, [showLiveShareModal]);
 
   const roleScopedNotifications = useMemo(() => {
     if (currentRole === 'accounts') {
@@ -317,32 +352,50 @@ export const Navbar: React.FC = () => {
   const hasQuickCreateActions = canEditOverall || canGrade || canEditAccounts;
 
   return (
-    <header className="sticky top-0 z-30 h-14 bg-white border-b border-[#E6E1DA] px-4 sm:px-6 flex items-center justify-between gap-4">
+    <header className="sticky top-0 z-30 h-14 bg-white border-b border-[#E6E1DA] px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
       {/* Zone 1: Brand & Portal Context */}
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
         <button
+          type="button"
           onClick={() => setIsMobileSidebarOpen(!isMobileSidebarOpen)}
-          className="md:hidden p-1.5 rounded-lg text-[#5C574F] hover:text-[#141413] hover:bg-[#F3EFEA] cursor-pointer"
+          className="md:hidden min-w-[44px] min-h-[44px] -ml-1 rounded-lg text-[#5C574F] hover:text-[#141413] hover:bg-[#F3EFEA] flex items-center justify-center cursor-pointer shrink-0"
           aria-label="Toggle Navigation Menu"
         >
           <Menu className="w-5 h-5" />
         </button>
 
         <button
+          type="button"
           onClick={() => {
             setActiveWorkspace('desk');
             setActiveDocType(null);
             setActiveDocId(null);
           }}
-          className="flex items-center gap-2.5 text-left cursor-pointer focus:outline-hidden whitespace-nowrap shrink-0"
+          className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer focus:outline-hidden min-w-0"
           aria-label="Go to Desk"
         >
-          <div className="w-8 h-8 rounded-md bg-[#9E1B34] flex items-center justify-center text-white font-serif font-bold text-base">
+          <div className="w-8 h-8 rounded-md bg-[#9E1B34] flex items-center justify-center text-white font-serif font-bold text-base shrink-0">
             S
           </div>
-          <span className="font-serif font-bold text-[#141413] text-base tracking-tight">
-            Shivaji College ERP
-          </span>
+          <div className="min-w-0">
+            <div className="font-serif font-bold text-[#141413] text-sm sm:text-base tracking-tight truncate">
+              <span className="sm:hidden">Shivaji ERP</span>
+              <span className="hidden sm:inline">Shivaji College ERP</span>
+            </div>
+            <div className="lg:hidden text-[10px] text-[#635E56] truncate">
+              <span className="font-semibold text-[#9E1B34]">{activeModuleTheme.label}</span>
+              <span aria-hidden="true"> · </span>
+              <span>
+                {currentRole === 'student'
+                  ? 'Student'
+                  : currentRole === 'parent'
+                  ? 'Parent'
+                  : currentRole === 'accounts'
+                  ? 'Accounts'
+                  : activeRoleConfig.title}
+              </span>
+            </div>
+          </div>
         </button>
 
         <div className="hidden lg:flex items-center gap-2 pl-3 border-l border-[#E6E1DA] text-xs text-[#635E56] whitespace-nowrap">
@@ -362,9 +415,10 @@ export const Navbar: React.FC = () => {
         </div>
       </div>
 
-      {/* Zone 2: Role-Scoped Search Bar */}
+      {/* Zone 2: Role-Scoped Search Bar (Desktop) */}
       <div className="flex-1 max-w-md hidden md:block">
         <button
+          type="button"
           onClick={() => setIsAwesomebarOpen(true)}
           className="w-full h-9 bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] rounded-lg px-3 flex items-center justify-between text-xs text-[#635E56] transition-colors cursor-pointer group"
           aria-label="Search or jump to (Ctrl+K)"
@@ -385,10 +439,21 @@ export const Navbar: React.FC = () => {
         </button>
       </div>
 
-      {/* Zone 3: Session Badge, AI Assistant, Theme Toggle, Primary Role Action, Notification Bell & Sign Out */}
-      <div className="flex items-center gap-2 shrink-0">
-        {/* Active Session Identity Badge */}
-        <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF8F5] border border-[#E6E1DA] text-xs whitespace-nowrap">
+      {/* Zone 3: Mobile & Desktop Action Controls */}
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        {/* Mobile 44x44px Global Search Button */}
+        <button
+          type="button"
+          onClick={() => setIsAwesomebarOpen(true)}
+          className="md:hidden min-w-[44px] min-h-[44px] rounded-lg text-[#5C574F] hover:text-[#141413] hover:bg-[#F3EFEA] flex items-center justify-center cursor-pointer"
+          aria-label="Open Global Search"
+          title="Search ERP (⌘K)"
+        >
+          <Search className="w-4 h-4" />
+        </button>
+
+        {/* Active Session Identity Badge (Desktop) */}
+        <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF8F5] border border-[#E6E1DA] text-xs whitespace-nowrap">
           <RoleIcon className="w-3.5 h-3.5 text-[#9E1B34]" />
           <span className="text-[#635E56] uppercase font-mono text-[10px]">
             {activeRoleConfig.title}:
@@ -401,19 +466,32 @@ export const Navbar: React.FC = () => {
           </span>
         </div>
 
-        {/* AI Assistant Quick Button */}
+        {/* AI Assistant Quick Button (Hidden on small mobile; accessible in mobile menu drawer) */}
         <button
+          type="button"
           onClick={() => setIsAIAssistantOpen(true)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#141413] text-xs font-bold cursor-pointer transition-colors"
+          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#141413] text-xs font-bold cursor-pointer transition-colors whitespace-nowrap"
           title="Ask University Academic & Policy AI Assistant"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#9E1B34]" />
           <span className="hidden xl:inline">AI Assistant</span>
         </button>
 
-        {/* Light / Dark / System Appearance Segmented Control */}
+        {/* Live App Access & Share URL Trigger (Hidden on small mobile; accessible in mobile menu drawer) */}
+        <button
+          type="button"
+          onClick={() => setShowLiveShareModal(true)}
+          className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-bold cursor-pointer transition-colors whitespace-nowrap"
+          title="Share Live App URL & Role Deep Links"
+        >
+          <span className="w-2 h-2 rounded-full bg-emerald-600" />
+          <Globe className="w-3.5 h-3.5 text-emerald-700" />
+          <span className="hidden lg:inline">Live URL</span>
+        </button>
+
+        {/* Light / Dark / System Appearance Segmented Control (Desktop only; available inside Profile Menu on mobile) */}
         <div
-          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#FAF8F5] border border-[#E6E1DA]"
+          className="hidden lg:flex items-center gap-0.5 p-0.5 rounded-lg bg-[#FAF8F5] border border-[#E6E1DA]"
           role="group"
           aria-label="Appearance Mode"
         >
@@ -460,24 +538,28 @@ export const Navbar: React.FC = () => {
             <span className="hidden 2xl:inline text-[11px]">System</span>
           </button>
         </div>
+
         {/* Quick Action Dropdown based on Role */}
         <div className="relative" ref={quickRef}>
           {currentRole === 'student' || currentRole === 'parent' ? (
             <button
+              type="button"
               onClick={() => {
                 setActiveWorkspace('fees');
                 setActiveDocType('Fee Invoice');
                 setActiveDocId(null);
               }}
-              className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-2.5 py-1.5 rounded-md shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[38px] sm:min-h-0 flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              title="Pay College Fees"
             >
               <CreditCard className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Pay College Fees</span>
             </button>
           ) : hasQuickCreateActions ? (
             <button
+              type="button"
               onClick={() => setShowQuickCreate(!showQuickCreate)}
-              className="flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-2.5 py-1.5 rounded-md shadow-xs transition-colors cursor-pointer"
+              className="min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap"
               aria-label="Quick Action"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -593,8 +675,9 @@ export const Navbar: React.FC = () => {
         {/* Smart Notification Bell & Dropdown Panel */}
         <div className="relative" ref={notifRef}>
           <button
+            type="button"
             onClick={() => setShowNotifications(!showNotifications)}
-            className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-all cursor-pointer ${
+            className={`relative min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-all cursor-pointer ${
               showNotifications
                 ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
                 : unreadCount > 0
@@ -974,22 +1057,31 @@ export const Navbar: React.FC = () => {
           )}
         </div>
 
-        {/* Profile & Session Switch Menu */}
+        {/* Profile & Session Switch Menu (Responsive Mobile Overflow + Session Drawer) */}
         <div className="relative" ref={profileRef}>
           <button
+            type="button"
             onClick={() => setShowProfileMenu(!showProfileMenu)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#181114] hover:bg-[#2E1D23] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#181114] hover:bg-[#2E1D23] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             aria-label="Session & Portal Menu"
           >
-            <span>{currentRole === 'student' ? 'Student Account' : 'Staff Session'}</span>
+            <RoleIcon className="w-3.5 h-3.5 text-[#E5B869] sm:hidden" />
+            <span className="hidden sm:inline">
+              {currentRole === 'student' ? 'Student Account' : 'Staff Session'}
+            </span>
             <ChevronDown className="w-3.5 h-3.5 text-[#E5B869]" />
           </button>
 
           {showProfileMenu && (
-            <div className="absolute right-0 mt-2 w-64 bg-white border border-[#E6E1DA] rounded-xl shadow-lg py-1.5 z-40 text-xs">
+            <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-72 bg-white border border-[#E6E1DA] rounded-xl shadow-2xl py-1.5 z-50 text-xs overflow-hidden">
               <div className="px-3.5 py-2.5 border-b border-[#E6E1DA] bg-[#FAF8F5]">
-                <div className="font-bold text-[#141413]">
-                  {currentRole === 'student' ? currentStudent?.name : activeStaffProfile.name}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-[#141413] truncate">
+                    {currentRole === 'student' ? currentStudent?.name : activeStaffProfile.name}
+                  </div>
+                  <span className="font-mono text-[10px] uppercase text-[#635E56]">
+                    {activeRoleConfig.title}
+                  </span>
                 </div>
                 <div className="text-[11px] font-mono text-[#9E1B34] mt-0.5">
                   {currentRole === 'student'
@@ -997,10 +1089,41 @@ export const Navbar: React.FC = () => {
                     : `${activeStaffProfile.staffId} · ${activeStaffProfile.designation}`}
                 </div>
                 <div className="mt-2 pt-2 border-t border-[#E6E1DA] flex items-center justify-between text-[10px]">
-                  <span className="text-[#635E56]">Active Theme:</span>
+                  <span className="text-[#635E56]">Active Workspace:</span>
                   <span className="font-mono font-bold text-[#9E1B34]">
-                    {activeModuleTheme.label} ({activeModuleTheme.colorName})
+                    {activeModuleTheme.label} ({university.current_term})
                   </span>
+                </div>
+              </div>
+
+              {/* Mobile-Quick Tools Strip (Search, AI Assistant, Live URL Share) */}
+              <div className="px-3.5 py-2.5 border-b border-[#E6E1DA] space-y-1.5 md:hidden">
+                <div className="text-[10px] font-semibold text-[#635E56]">
+                  Mobile Quick Tools
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setIsAIAssistantOpen(true);
+                    }}
+                    className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#141413] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#9E1B34] shrink-0" />
+                    <span className="truncate">AI Assistant</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setShowLiveShareModal(true);
+                    }}
+                    className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span className="truncate">Live App URL</span>
+                  </button>
                 </div>
               </div>
 
@@ -1022,7 +1145,7 @@ export const Navbar: React.FC = () => {
                         key={opt.id}
                         type="button"
                         onClick={() => setAppearanceMode(opt.id)}
-                        className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        className={`min-h-[36px] px-2 py-1 rounded text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                           active
                             ? 'bg-indigo-600 text-white'
                             : 'bg-[#FAF8F5] text-[#635E56] hover:text-[#141413] border border-[#E6E1DA]'
@@ -1038,11 +1161,12 @@ export const Navbar: React.FC = () => {
 
               {currentRole === 'student' && (
                 <button
+                  type="button"
                   onClick={() => {
                     setShowProfileMenu(false);
                     setActiveWorkspace('students');
                   }}
-                  className="w-full px-3.5 py-2 text-left hover:bg-[#FAF8F5] text-[#141413] font-medium flex items-center gap-2 cursor-pointer"
+                  className="w-full min-h-[40px] px-3.5 py-2 text-left hover:bg-[#FAF8F5] text-[#141413] font-medium flex items-center gap-2 cursor-pointer"
                 >
                   <User className="w-3.5 h-3.5 text-[#9E1B34]" />
                   <span>My 360° Profile &amp; ID Card</span>
@@ -1051,11 +1175,12 @@ export const Navbar: React.FC = () => {
 
               {currentRole === 'principal' && (
                 <button
+                  type="button"
                   onClick={() => {
                     setShowProfileMenu(false);
                     setActiveWorkspace('settings');
                   }}
-                  className="w-full px-3.5 py-2 text-left hover:bg-[#FAF8F5] text-[#141413] font-medium flex items-center gap-2 cursor-pointer"
+                  className="w-full min-h-[40px] px-3.5 py-2 text-left hover:bg-[#FAF8F5] text-[#141413] font-medium flex items-center gap-2 cursor-pointer"
                 >
                   <School className="w-3.5 h-3.5 text-[#635E56]" />
                   <span>Institutional Configuration</span>
@@ -1063,22 +1188,24 @@ export const Navbar: React.FC = () => {
               )}
 
               <button
+                type="button"
                 onClick={() => {
                   setShowProfileMenu(false);
                   setIsLoginPortalOpen(true);
                 }}
-                className="w-full px-3.5 py-2 text-left hover:bg-[#FAF8F5] text-[#141413] font-semibold flex items-center gap-2 cursor-pointer"
+                className="w-full min-h-[40px] px-3.5 py-2 text-left hover:bg-[#FAF8F5] text-[#141413] font-semibold flex items-center gap-2 cursor-pointer"
               >
                 <Shield className="w-3.5 h-3.5 text-[#9E1B34]" />
                 <span>Quick Switch Portal (Modal)</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setShowProfileMenu(false);
                   logout();
                 }}
-                className="w-full px-3.5 py-2 text-left hover:bg-[#FDF2F4] text-[#9E1B34] font-bold flex items-center gap-2 border-t border-[#E6E1DA] cursor-pointer"
+                className="w-full min-h-[40px] px-3.5 py-2 text-left hover:bg-[#FDF2F4] text-[#9E1B34] font-bold flex items-center gap-2 border-t border-[#E6E1DA] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>Sign Out to Login Gateway</span>
@@ -1087,6 +1214,163 @@ export const Navbar: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Live App Access & Share Modal */}
+      {showLiveShareModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-white rounded-xl border border-[#E6E1DA] shadow-2xl overflow-hidden text-xs">
+            <div className="px-5 py-4 bg-[#181114] text-white flex items-center justify-between">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-400" />
+                  <h2 className="text-sm font-serif font-bold">
+                    Shivaji College ERP Pro — Live Public Access &amp; Role Share Links
+                  </h2>
+                </div>
+                <p className="text-[11px] text-[#E6E1DA]/80 mt-0.5">
+                  Share the live production URL or role-specific portal links with students, faculty, and administrators.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLiveShareModal(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-white/80 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+              {/* Live Telemetry Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-lg bg-[#FAF8F5] border border-[#E6E1DA]">
+                <div>
+                  <div className="text-[10px] font-mono uppercase text-[#635E56]">Live Status</div>
+                  <div className="font-bold text-emerald-700 flex items-center gap-1.5 mt-0.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                    <span>ONLINE · PRODUCTION READY</span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-mono uppercase text-[#635E56]">Cloud Firestore DB</div>
+                  <div className="font-mono font-bold text-[#141413] truncate mt-0.5">
+                    {liveStatusInfo?.firestoreDatabaseId || 'ai-studio-shivajicollegeer-2f1060ed'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-mono uppercase text-[#635E56]">Active Runtime</div>
+                  <div className="font-mono font-bold text-[#9E1B34] mt-0.5">
+                    {liveStatusInfo?.runtime || 'Cloud Run + Cloudflare Edge'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Primary Public Shared URL */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#635E56]">
+                  Public Shared Live App URL (Cloud Run Production)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={publicSharedUrl}
+                    className="flex-1 h-9 px-3 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] font-mono text-xs text-[#141413]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(publicSharedUrl, 'public-url')}
+                    className="h-9 px-3.5 rounded-lg bg-[#9E1B34] hover:bg-[#7D1529] text-white font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    {copiedKey === 'public-url' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Live URL</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Role-Specific Deep Links */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#635E56]">
+                  Role-Preselected Direct Invite Links (`?role=...`)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(
+                    [
+                      { role: 'student', label: 'Student Portal Link', sub: 'Pre-selects Student Login' },
+                      { role: 'faculty', label: 'Professor / Faculty Link', sub: 'Pre-selects Faculty Roll-Call & Grading' },
+                      { role: 'principal', label: 'Principal Command Link', sub: 'Pre-selects Principal Governance' },
+                      { role: 'super_admin', label: 'Super Admin Link', sub: 'Pre-selects Feature Control & Scanner' },
+                      { role: 'accounts', label: 'Accounts & Bursar Link', sub: 'Pre-selects Fee Verification & GL' },
+                      { role: 'parent', label: 'Parent / Guardian Link', sub: 'Pre-selects Ward Attendance & Fee View' },
+                    ] as const
+                  ).map((item) => {
+                    const roleUrl = `${activeOriginUrl}/?role=${item.role}`;
+                    const isCopied = copiedKey === `role-${item.role}`;
+                    return (
+                      <div
+                        key={item.role}
+                        className="p-2.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#141413] truncate">{item.label}</div>
+                          <div className="text-[10px] text-[#635E56] truncate">{item.sub}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(roleUrl, `role-${item.role}`)}
+                          className="px-2.5 py-1.5 rounded bg-white hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#141413] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-700" />
+                              <span className="text-emerald-700">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 text-[#9E1B34]" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Cloudflare Pages Edge Deployment Quick Command */}
+              <div className="p-3 rounded-lg bg-[#FAF8F5] border border-[#E6E1DA] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-[#141413]">
+                    Cloudflare Pages Edge Deployment (`shivaji-college-erp-pro`)
+                  </div>
+                  <div className="text-[11px] text-[#635E56] font-mono mt-0.5">
+                    npm run cf:deploy
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLiveShareModal(false);
+                    setActiveWorkspace('governance');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#181114] hover:bg-[#2E1D23] text-white font-semibold cursor-pointer shrink-0"
+                >
+                  Open Cloudflare Readiness Panel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

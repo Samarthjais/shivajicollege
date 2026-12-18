@@ -135,10 +135,10 @@ const DEMO_MIXED_VALIDATION_BATCH: Record<string, string>[] = [
   ...SAMPLE_TEMPLATE_ROWS,
   // Existing student row (to demonstrate safe preservation vs explicit Update Existing diff preview)
   {
-    student_id: 'STU-2026-0103',
-    first_name: 'Priya',
-    last_name: 'Sharma',
-    email: 'priya.sharma@apexstate.edu',
+    student_id: 'STU-2026-1003',
+    first_name: 'Neha',
+    last_name: 'Verma',
+    email: 'neha.verma@shivaji.du.ac.in',
     phone: '+91 98109 55112',
     date_of_birth: '2003-04-18',
     gender: 'Female',
@@ -147,7 +147,7 @@ const DEMO_MIXED_VALIDATION_BATCH: Record<string, string>[] = [
     semester: 'Semester 3 (Graduate)',
     academic_year: '2026-2027',
     admission_date: '2026-01-15',
-    guardian_name: 'Shri Rajesh Sharma',
+    guardian_name: 'Shri Rakesh Verma',
     guardian_phone: '+91 98109 55110',
     address: 'Civil Lines, New Delhi 110054',
     enrollment_status: 'Enrolled',
@@ -285,7 +285,7 @@ export const StudentManagementModule: React.FC = () => {
   // 1. ADD SINGLE STUDENT FORM STATE
   // =========================================================================
   const [addForm, setAddForm] = useState({
-    student_id: `STU-2026-${String(students.length + 101).padStart(4, '0')}`,
+    student_id: `STU-2026-${String(students.length + 1001).padStart(4, '0')}`,
     first_name: '',
     last_name: '',
     email: '',
@@ -344,7 +344,13 @@ export const StudentManagementModule: React.FC = () => {
 
   // Ephemeral One-Time Token Handoff Modal (shown once, never stored)
   const [ephemeralTokensModal, setEphemeralTokensModal] = useState<
-    { student_id: string; student_name: string; email: string; one_time_token: string }[] | null
+    {
+      student_id: string;
+      student_name: string;
+      email: string;
+      one_time_token: string;
+      activation_link?: string;
+    }[] | null
   >(null);
   const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
 
@@ -1223,7 +1229,7 @@ export const StudentManagementModule: React.FC = () => {
       }
       setAddForm((prev) => ({
         ...prev,
-        student_id: `STU-2026-${String(students.length + 102).padStart(4, '0')}`,
+        student_id: `STU-2026-${String(students.length + 1002).padStart(4, '0')}`,
         first_name: '',
         last_name: '',
         email: '',
@@ -1234,14 +1240,15 @@ export const StudentManagementModule: React.FC = () => {
 
   // Filtered All Students Directory
   const filteredAllStudents = useMemo(() => {
-    return students.filter((s) => {
-      const q = studentSearch.toLowerCase();
+    return (students || []).filter((s) => {
+      if (!s || typeof s !== 'object') return false;
+      const q = (studentSearch || '').trim().toLowerCase();
       const matchesSearch =
         !q ||
-        s.name.toLowerCase().includes(q) ||
-        s.student_id.toLowerCase().includes(q) ||
-        s.email.toLowerCase().includes(q) ||
-        s.program.toLowerCase().includes(q);
+        String(s.name ?? '').toLowerCase().includes(q) ||
+        String(s.student_id ?? '').toLowerCase().includes(q) ||
+        String(s.email ?? '').toLowerCase().includes(q) ||
+        String(s.program ?? s.course ?? '').toLowerCase().includes(q);
       const matchesDept = deptFilter === 'ALL' || s.department === deptFilter;
       return matchesSearch && matchesDept;
     });
@@ -1249,14 +1256,15 @@ export const StudentManagementModule: React.FC = () => {
 
   // Filtered Login Accounts
   const filteredLoginAccounts = useMemo(() => {
-    return studentLoginAccounts.filter((acc) => {
-      const q = loginSearch.toLowerCase();
+    return (studentLoginAccounts || []).filter((acc) => {
+      if (!acc || typeof acc !== 'object') return false;
+      const q = (loginSearch || '').trim().toLowerCase();
       const matchesSearch =
         !q ||
-        acc.student_name.toLowerCase().includes(q) ||
-        acc.student_id.toLowerCase().includes(q) ||
-        acc.email.toLowerCase().includes(q) ||
-        acc.auth_uid.toLowerCase().includes(q);
+        String(acc.student_name ?? '').toLowerCase().includes(q) ||
+        String(acc.student_id ?? '').toLowerCase().includes(q) ||
+        String(acc.email ?? '').toLowerCase().includes(q) ||
+        String(acc.auth_uid ?? '').toLowerCase().includes(q);
       const matchesStatus = loginStatusFilter === 'ALL' || acc.login_status === loginStatusFilter;
       return matchesSearch && matchesStatus;
     });
@@ -2476,9 +2484,22 @@ export const StudentManagementModule: React.FC = () => {
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
                           <button
                             type="button"
-                            onClick={() => manageStudentLoginAccount(acc.student_id, 'send_activation')}
+                            onClick={async () => {
+                              const res = await manageStudentLoginAccount(acc.student_id, 'send_activation');
+                              if (res.ephemeralToken) {
+                                setEphemeralTokensModal([
+                                  {
+                                    student_id: acc.student_id,
+                                    student_name: acc.student_name,
+                                    email: acc.email,
+                                    one_time_token: res.ephemeralToken,
+                                    activation_link: res.activationLink,
+                                  },
+                                ]);
+                              }
+                            }}
                             className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] text-[#141413] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                            title="Send Activation Instructions"
+                            title="Send Activation Instructions & Generate Activation Code"
                           >
                             <Mail className="w-3 h-3 text-[#9E1B34]" />
                             <span>Send Activation</span>
@@ -2486,11 +2507,50 @@ export const StudentManagementModule: React.FC = () => {
 
                           <button
                             type="button"
-                            onClick={() =>
-                              manageStudentLoginAccount(acc.student_id, 'trigger_password_reset')
-                            }
+                            onClick={async () => {
+                              const res = await manageStudentLoginAccount(
+                                acc.student_id,
+                                'reset_to_pending_activation'
+                              );
+                              if (res.ephemeralToken) {
+                                setEphemeralTokensModal([
+                                  {
+                                    student_id: acc.student_id,
+                                    student_name: acc.student_name,
+                                    email: acc.email,
+                                    one_time_token: res.ephemeralToken,
+                                    activation_link: res.activationLink,
+                                  },
+                                ]);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50/70 hover:bg-amber-100/70 text-amber-900 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                            title="Reset Account Activation Status to Pending Activation"
+                          >
+                            <RefreshCw className="w-3 h-3 text-amber-800" />
+                            <span>Reset Activation</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await manageStudentLoginAccount(
+                                acc.student_id,
+                                'trigger_password_reset'
+                              );
+                              if (res.ephemeralToken) {
+                                setEphemeralTokensModal([
+                                  {
+                                    student_id: acc.student_id,
+                                    student_name: acc.student_name,
+                                    email: acc.email,
+                                    one_time_token: `OTP: ${res.ephemeralToken}`,
+                                  },
+                                ]);
+                              }
+                            }}
                             className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] text-[#141413] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                            title="Trigger Firebase Password Reset Email"
+                            title="Initiate Secure Password Reset & Generate Recovery OTP"
                           >
                             <RefreshCw className="w-3 h-3 text-blue-700" />
                             <span>Password Reset</span>
@@ -2510,6 +2570,7 @@ export const StudentManagementModule: React.FC = () => {
                                     student_name: acc.student_name,
                                     email: acc.email,
                                     one_time_token: res.ephemeralToken,
+                                    activation_link: res.activationLink,
                                   },
                                 ]);
                               }
@@ -2777,27 +2838,55 @@ export const StudentManagementModule: React.FC = () => {
                       </td>
                       <td className="py-2 px-3 font-semibold">{item.student_name}</td>
                       <td className="py-2 px-3 font-mono font-bold text-emerald-800">
-                        {item.one_time_token}
+                        <div>{item.one_time_token}</div>
+                        {item.activation_link && (
+                          <div className="text-[10px] font-mono text-[#635E56] break-all mt-0.5">
+                            Link: {item.activation_link}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(item.one_time_token);
-                            setCopiedTokenId(item.student_id);
-                          }}
-                          className="px-2 py-1 rounded border border-[#E6E1DA] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          {copiedTokenId === item.student_id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-700" /> Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" /> Copy
-                            </>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(item.one_time_token.replace(/^OTP:\s*/, ''));
+                              setCopiedTokenId(item.student_id);
+                            }}
+                            className="px-2 py-1 rounded border border-[#E6E1DA] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedTokenId === item.student_id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-700" /> Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" /> Copy Code
+                              </>
+                            )}
+                          </button>
+                          {item.activation_link && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                                navigator.clipboard?.writeText(`${origin}${item.activation_link}`);
+                                setCopiedTokenId(`${item.student_id}-link`);
+                              }}
+                              className="px-2 py-1 rounded border border-[#E6E1DA] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedTokenId === `${item.student_id}-link` ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-700" /> Link Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" /> Copy Link
+                                </>
+                              )}
+                            </button>
                           )}
-                        </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

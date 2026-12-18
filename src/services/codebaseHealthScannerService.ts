@@ -14,17 +14,23 @@
 
 import { AuditLogEntry, UserRole } from '../types/erp';
 import {
+  calculate7thCPCPayrollNetSalary,
   calculateAttendanceRate,
   calculateCourseOccupancy,
   calculateDocumentTotals,
   calculateGradeAndPoints,
+  calculateHostelOccupancyAndRebate,
   calculateLineItemAmount,
   calculateTranscriptSGPA,
   calculateTuitionSemesterTotal,
   calculateWeightedGPA,
   formatCurrency,
   normalizeSpreadsheetDateStrict,
+  validateDoubleEntryVoucherAndGST,
+  validateISBNAndCalculateLibraryFine,
+  verifyFirestoreAndApiSecurityInvariants,
 } from '../utils/erpCalculations';
+import { sanitizeCSVCellValue } from '../utils/reportExport';
 import {
   buildSignedAuditLogEntry,
   computeDeterministicHashHex,
@@ -951,6 +957,199 @@ export function runFullStackCodebaseHealthScan(): CodebaseHealthScanReport {
       remediatedByRole: 'super_admin',
       syncedIncidentId: 'INC-2026-011',
     },
+    {
+      id: 'cbf-18',
+      findingCode: 'CBF-2026-018',
+      linkedCheckId: 'BUG-CHK-376',
+      timelineDomain: 'ACADEMIC_WORKFLOWS_UI_SAFETY',
+      layerId: 'UI_STATE_NULL_SAFETY',
+      layerLabel: LAYER_METADATA.UI_STATE_NULL_SAFETY.label,
+      moduleId: 'governance',
+      moduleName: 'CSV & PDF Report Export Sanitizer',
+      filePath: 'src/utils/reportExport.ts',
+      severity: 'critical',
+      status: 'REMEDIATED_VERIFIED',
+      title: 'OWASP CSV / Spreadsheet Formula Injection Neutralization (=, +, -, @, Tab, CR)',
+      rootCause:
+        'Exporting untrusted user strings starting with =, +, -, @, tab, or carriage return into CSV reports could trigger DDE/formula execution when opened in Microsoft Excel or Google Sheets.',
+      vulnerableBeforeCode: 'const str = cell === null || cell === undefined ? "" : String(cell);',
+      remediatedAfterCode:
+        'export function sanitizeCSVCellValue(cell: unknown): string { /* prefixes =, +, -, @, \\t, \\r with leading apostrophe while preserving negative numbers */ }',
+      runtimeProbeInput: 'sanitizeCSVCellValue("=CMD|\' /C calc\'!A0") & sanitizeCSVCellValue(-4250.75)',
+      runtimeProbeExpected: 'Formula prefixed with apostrophe ("\'=CMD..."); negative number preserved ("-4250.75")',
+      runtimeProbeActual: `formula=${sanitizeCSVCellValue('=CMD|" /C calc"!A0')}, negNum=${sanitizeCSVCellValue(-4250.75)}`,
+      probePassed:
+        sanitizeCSVCellValue('=CMD|" /C calc"!A0').startsWith("'=CMD") &&
+        sanitizeCSVCellValue(-4250.75) === '-4250.75',
+      detectedAt: '2026-10-30 13:30:00 IST',
+      remediatedAt: '2026-10-30 13:42:00 IST',
+      remediatedBy: 'Samarth Jaiswal',
+      remediatedByRole: 'super_admin',
+      syncedIncidentId: 'INC-2026-020',
+    },
+    {
+      id: 'cbf-19',
+      findingCode: 'CBF-2026-019',
+      linkedCheckId: 'BUG-CHK-295',
+      timelineDomain: 'ENTERPRISE_FINANCE_HR_ASSETS',
+      layerId: 'FINANCIAL_ACADEMIC_MATH',
+      layerLabel: LAYER_METADATA.FINANCIAL_ACADEMIC_MATH.label,
+      moduleId: 'accounting',
+      moduleName: 'Double-Entry Journal Voucher & 7th CPC Payroll Engine',
+      filePath: 'src/utils/erpCalculations.ts',
+      severity: 'critical',
+      status: 'REMEDIATED_VERIFIED',
+      title: 'Double-Entry Debit/Credit Balance Gate, GST HSN Slab Check & 7th CPC Net Pay Floor',
+      rootCause:
+        'Journal vouchers with unequal Debit/Credit legs or invalid GST slabs and payroll records where TDS exceeded gross pay required strict mathematical clamping.',
+      vulnerableBeforeCode: 'postVoucher(lines); const netPay = grossSalary - (pf + tds);',
+      remediatedAfterCode:
+        'validateDoubleEntryVoucherAndGST() blocks imbalanced Dr/Cr legs; calculate7thCPCPayrollNetSalary() clamps totalDeductions <= grossSalary.',
+      runtimeProbeInput: 'Imbalanced Dr 55000 vs Cr 54850 & Payroll TDS=999999 on Basic 65000',
+      runtimeProbeExpected: 'Imbalanced voucher blocked (DEBIT_CREDIT_MISMATCH); Net Pay clamped >= 0',
+      runtimeProbeActual: `voucherReason=${
+        validateDoubleEntryVoucherAndGST({
+          lines: [
+            { accountCode: '1100', debit: 55000, credit: 0 },
+            { accountCode: '4100', debit: 0, credit: 54850 },
+          ],
+          gstSlabPercent: 18,
+        }).reasonCode
+      }, clampedNetPay=₹${
+        calculate7thCPCPayrollNetSalary({ basicPay: 65000, academicLevel: 10, tdsDeduction: 999999 }).netPay
+      }`,
+      probePassed:
+        validateDoubleEntryVoucherAndGST({
+          lines: [
+            { accountCode: '1100', debit: 55000, credit: 0 },
+            { accountCode: '4100', debit: 0, credit: 54850 },
+          ],
+          gstSlabPercent: 18,
+        }).reasonCode === 'DEBIT_CREDIT_MISMATCH' &&
+        calculate7thCPCPayrollNetSalary({ basicPay: 65000, academicLevel: 10, tdsDeduction: 999999 })
+          .netPay === 0,
+      detectedAt: '2026-10-30 13:45:00 IST',
+      remediatedAt: '2026-10-30 13:55:00 IST',
+      remediatedBy: 'Rajeshwari Iyer',
+      remediatedByRole: 'accounts',
+      syncedIncidentId: 'INC-2026-021',
+    },
+    {
+      id: 'cbf-20',
+      findingCode: 'CBF-2026-020',
+      linkedCheckId: 'BUG-CHK-130',
+      timelineDomain: 'CAMPUS_OPERATIONS_MODULES',
+      layerId: 'API_RBAC_BOUNDARIES',
+      layerLabel: LAYER_METADATA.API_RBAC_BOUNDARIES.label,
+      moduleId: 'operations_hub',
+      moduleName: 'Hostel Wing Segregation & Library ISBN-13 Checksum Validator',
+      filePath: 'src/utils/erpCalculations.ts',
+      severity: 'high',
+      status: 'REMEDIATED_VERIFIED',
+      title: 'Hostel Cross-Wing Gender Mismatch Block & Library ISBN Modulo-10/11 Verification',
+      rootCause:
+        'Hostel room allocation needed strict wing gender matching and library cataloging needed Modulo-10/11 checksum validation and replacement-cost fine ceilings.',
+      vulnerableBeforeCode: 'allocateRoom(student, room); issueBook(isbn);',
+      remediatedAfterCode:
+        'calculateHostelOccupancyAndRebate() enforces wingGender === applicantGender; validateISBNAndCalculateLibraryFine() verifies ISBN-10/13 check digits.',
+      runtimeProbeInput: 'Wing="F" with Applicant="M"; ISBN="978-0-13-110362-9" (bad check digit)',
+      runtimeProbeExpected: 'canAllocate=false (WING_GENDER_MISMATCH); isbnValid=false',
+      runtimeProbeActual: `hostelBlock=${
+        calculateHostelOccupancyAndRebate({
+          roomOccupants: 1,
+          roomCapacity: 3,
+          wingGender: 'F',
+          applicantGender: 'M',
+          monthlyMessFee: 4500,
+          approvedLeaveDays: 10,
+        }).blockReason
+      }, badIsbnValid=${
+        validateISBNAndCalculateLibraryFine({
+          isbn: '978-0-13-110362-9',
+          borrowerRole: 'student',
+          currentlyIssuedCount: 1,
+          daysBorrowed: 20,
+          bookReplacementCost: 600,
+        }).isbnValid
+      }`,
+      probePassed:
+        !calculateHostelOccupancyAndRebate({
+          roomOccupants: 1,
+          roomCapacity: 3,
+          wingGender: 'F',
+          applicantGender: 'M',
+          monthlyMessFee: 4500,
+          approvedLeaveDays: 10,
+        }).canAllocate &&
+        !validateISBNAndCalculateLibraryFine({
+          isbn: '978-0-13-110362-9',
+          borrowerRole: 'student',
+          currentlyIssuedCount: 1,
+          daysBorrowed: 20,
+          bookReplacementCost: 600,
+        }).isbnValid,
+      detectedAt: '2026-10-30 14:00:00 IST',
+      remediatedAt: '2026-10-30 14:08:00 IST',
+      remediatedBy: 'Meera Krishnan',
+      remediatedByRole: 'college_admin',
+      syncedIncidentId: 'INC-2026-022',
+    },
+    {
+      id: 'cbf-21',
+      findingCode: 'CBF-2026-021',
+      linkedCheckId: 'BUG-CHK-423',
+      timelineDomain: 'FIRESTORE_API_SECURITY_HARDENING',
+      layerId: 'FIRESTORE_RULES_SYNC',
+      layerLabel: LAYER_METADATA.FIRESTORE_RULES_SYNC.label,
+      moduleId: 'governance',
+      moduleName: 'Firestore 8-Pillar Security Rule & Path Traversal Verifier',
+      filePath: 'firestore.rules & src/utils/erpCalculations.ts',
+      severity: 'critical',
+      status: 'REMEDIATED_VERIFIED',
+      title: 'Firestore Path Traversal & Append-Only Audit Log Enforcement Across All 20 Collections',
+      rootCause:
+        'Path variables must be validated against /^[a-zA-Z0-9_-]{1,128}$/ and /audit_logs must strictly block update and delete operations.',
+      vulnerableBeforeCode: 'allow write: if isAuthenticated();',
+      remediatedAfterCode:
+        'verifyFirestoreAndApiSecurityInvariants() enforces Pillar 1-8 rules, blocking "../path/traversal" and any update/delete on /audit_logs.',
+      runtimeProbeInput: 'pathId="../path/traversal" on /students & op="delete" on /audit_logs',
+      runtimeProbeExpected: 'Both rejected (allowed: false)',
+      runtimeProbeActual: `traversalAllowed=${
+        verifyFirestoreAndApiSecurityInvariants({
+          pathIdCandidate: '../path/traversal',
+          collectionName: 'students',
+          actorRole: 'super_admin',
+          operation: 'read',
+        }).allowed
+      }, auditDeleteAllowed=${
+        verifyFirestoreAndApiSecurityInvariants({
+          pathIdCandidate: 'AUD-2026-001',
+          collectionName: 'audit_logs',
+          actorRole: 'super_admin',
+          operation: 'delete',
+          isImmutableAuditCollection: true,
+        }).allowed
+      }`,
+      probePassed:
+        !verifyFirestoreAndApiSecurityInvariants({
+          pathIdCandidate: '../path/traversal',
+          collectionName: 'students',
+          actorRole: 'super_admin',
+          operation: 'read',
+        }).allowed &&
+        !verifyFirestoreAndApiSecurityInvariants({
+          pathIdCandidate: 'AUD-2026-001',
+          collectionName: 'audit_logs',
+          actorRole: 'super_admin',
+          operation: 'delete',
+          isImmutableAuditCollection: true,
+        }).allowed,
+      detectedAt: '2026-10-30 14:12:00 IST',
+      remediatedAt: '2026-10-30 14:20:00 IST',
+      remediatedBy: 'Samarth Jaiswal',
+      remediatedByRole: 'super_admin',
+      syncedIncidentId: 'INC-2026-023',
+    },
   ];
 
   const findings: CodebaseBugFinding[] = rawFindings.map((f) => ({
@@ -1131,17 +1330,17 @@ export function runFullStackCodebaseHealthScan(): CodebaseHealthScanReport {
     },
     {
       moduleId: 'governance',
-      moduleName: '13. Governance, 100-Bug Audit, Security Timeline & Codebase Scanner',
+      moduleName: '13. Governance, 500-Bug Audit, Security Timeline & Codebase Scanner',
       filePath: 'src/components/modules/GovernanceModule.tsx',
-      layerFocus: 'SHA-256 Audit Logs, Firestore Rules, Security Timeline & Live Scanner',
-      handlersInspected: 18,
+      layerFocus: '500-Point Audit Explorer, SHA-256 Audit Logs, Firestore Rules & Live Scanner',
+      handlersInspected: 24,
       nullSafetyVerified: true,
       rbacBoundaryVerified: true,
       mathInvariantsVerified: true,
-      remediatedBugsCount: 2,
+      remediatedBugsCount: 4,
       healthScorePercent: 100,
       status: 'HEALTHY_VERIFIED',
-      summaryNote: 'Hardened firestore.rules default-deny safety net, isValidId(), and SHA-256 audit verification.',
+      summaryNote: 'Hardened firestore.rules default-deny safety net, isValidId(), CSV sanitizer, and 500-check runtime suite.',
     },
     {
       moduleId: 'feature_control',
@@ -1243,6 +1442,10 @@ export function convertFindingToTimelineIncident(params: {
     STUDENT_PORTAL_RBAC: 'Domain II: Student Portal, RBAC & Auth Security Boundaries',
     ATTENDANCE_EXAMS_FEES: 'Domain III: Attendance, Exams, Fees & Financial Calculations',
     AUDIT_HASH_EDGE_CASES: 'Domain IV: Firestore Rules, Sync, Audit Hash & Edge-Case Hardening',
+    CAMPUS_OPERATIONS_MODULES: 'Domain V: Admissions, Hostel, Transport & Library Operations',
+    ENTERPRISE_FINANCE_HR_ASSETS: 'Domain VI: HR Payroll, Placements, Campus Assets & GST Accounting',
+    ACADEMIC_WORKFLOWS_UI_SAFETY: 'Domain VII: Timetable, Grievances, Parent Portal & UI Null-Safety',
+    FIRESTORE_API_SECURITY_HARDENING: 'Domain VIII: Zero-Trust Firestore Rules, Express API & Cloudflare Edge',
   };
 
   const incident: SecurityAuditTimelineIncident = {

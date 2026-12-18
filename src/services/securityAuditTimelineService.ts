@@ -596,6 +596,10 @@ export function computeSecurityTimelineSummary(
     STUDENT_PORTAL_RBAC: { total: 0, resolved: 0, open: 0 },
     ATTENDANCE_EXAMS_FEES: { total: 0, resolved: 0, open: 0 },
     AUDIT_HASH_EDGE_CASES: { total: 0, resolved: 0, open: 0 },
+    CAMPUS_OPERATIONS_MODULES: { total: 0, resolved: 0, open: 0 },
+    ENTERPRISE_FINANCE_HR_ASSETS: { total: 0, resolved: 0, open: 0 },
+    ACADEMIC_WORKFLOWS_UI_SAFETY: { total: 0, resolved: 0, open: 0 },
+    FIRESTORE_API_SECURITY_HARDENING: { total: 0, resolved: 0, open: 0 },
   };
 
   for (const item of safeList) {
@@ -717,6 +721,74 @@ export function createSimulatedSecurityIncident(
         'const expected = computeAuditEntrySignature(entry);\nreturn entry.integrity_hash === expected;',
       verificationAssertion: 'BUG-CHK-077: Modifying any field of a signed AuditLogEntry causes verifyAuditIntegrityHash to return false.',
       targetReference: 'audit_logs/aud-test-001',
+    },
+    CAMPUS_OPERATIONS_MODULES: {
+      checkId: 'BUG-CHK-130',
+      domainLabel: 'Domain V: Admissions, Hostel, Transport & Library Operations',
+      category: 'Hostel & Mess Operations',
+      title: 'Simulated Hostel Allocation Alert: Cross-Wing Gender Mismatch Blocked',
+      severity: 'critical',
+      affectedModule: 'Hostel & Mess Allocation Service',
+      affectedFileOrService: 'src/utils/erpCalculations.ts',
+      triggerPayload: 'calculateHostelOccupancyAndRebate({ wingGender: "F", applicantGender: "M", roomOccupants: 1, roomCapacity: 3 })',
+      rootCauseAnalysis:
+        'Simulated boundary test verifying that hostel room allocation enforces strict wing gender segregation and room capacity ceilings.',
+      vulnerableBeforeSnippet: 'const canAllocate = roomOccupants < roomCapacity;',
+      hardenedAfterSnippet:
+        'const wingMatch = params.wingGender === params.applicantGender;\nconst canAllocate = Boolean(wingMatch && safeOcc < safeCap);',
+      verificationAssertion: 'BUG-CHK-130: Cross-wing hostel room allocation blocked with WING_GENDER_MISMATCH.',
+      targetReference: 'hostel_allocations/HST-SIM-130',
+    },
+    ENTERPRISE_FINANCE_HR_ASSETS: {
+      checkId: 'BUG-CHK-295',
+      domainLabel: 'Domain VI: HR Payroll, Placements, Campus Assets & GST Accounting',
+      category: 'Double-Entry GL & GST',
+      title: 'Simulated Voucher Imbalance Alert: Unbalanced Journal Entry (Dr != Cr) Rejected',
+      severity: 'critical',
+      affectedModule: 'Double-Entry General Ledger & GST Validator',
+      affectedFileOrService: 'src/utils/erpCalculations.ts',
+      triggerPayload: 'validateDoubleEntryVoucherAndGST({ lines: [{ debit: 55000, credit: 0 }, { debit: 0, credit: 54850 }] })',
+      rootCauseAnalysis:
+        'Simulated accounting invariant check ensuring that journal vouchers with unequal Debit and Credit totals cannot be posted to the General Ledger.',
+      vulnerableBeforeSnippet: 'glEntries.push(...voucherLines);',
+      hardenedAfterSnippet:
+        'const imbalanceDiff = Math.round(Math.abs(totalDebit - totalCredit) * 100) / 100;\nconst balanced = totalDebit > 0 && imbalanceDiff === 0;',
+      verificationAssertion: 'BUG-CHK-295: Imbalanced journal voucher rejected with DEBIT_CREDIT_MISMATCH.',
+      targetReference: 'gl_entries/JV-SIM-295',
+    },
+    ACADEMIC_WORKFLOWS_UI_SAFETY: {
+      checkId: 'BUG-CHK-376',
+      domainLabel: 'Domain VII: Timetable, Grievances, Parent Portal & UI Null-Safety',
+      category: 'CSV Formula Injection & Export Safety',
+      title: 'Simulated CSV Export Alert: DDE Formula Injection Payload (=CMD) Neutralized',
+      severity: 'critical',
+      affectedModule: 'CSV & PDF Report Export Utility',
+      affectedFileOrService: 'src/utils/reportExport.ts',
+      triggerPayload: 'sanitizeCSVCellValue("=CMD|\' /C calc\'!A0")',
+      rootCauseAnalysis:
+        'Simulated spreadsheet injection check ensuring cells starting with =, +, -, @, tab, or CR are prefixed with a leading apostrophe.',
+      vulnerableBeforeSnippet: 'const str = String(cell); return str;',
+      hardenedAfterSnippet:
+        'return startsWithFormulaTrigger ? `\'${str}` : str;',
+      verificationAssertion: 'BUG-CHK-376: DDE =CMD payload escaped with leading apostrophe in CSV export.',
+      targetReference: 'report_export/CSV-SIM-376',
+    },
+    FIRESTORE_API_SECURITY_HARDENING: {
+      checkId: 'BUG-CHK-423',
+      domainLabel: 'Domain VIII: Zero-Trust Firestore Rules, Express API & Cloudflare Edge',
+      category: 'Zero-Trust Firestore Rules',
+      title: 'Simulated Path Traversal Alert: Document ID "../path/traversal" Blocked by isValidId()',
+      severity: 'critical',
+      affectedModule: 'Firestore Zero-Trust Security Rules',
+      affectedFileOrService: 'firestore.rules & src/utils/erpCalculations.ts',
+      triggerPayload: 'verifyFirestoreAndApiSecurityInvariants({ pathIdCandidate: "../path/traversal", collectionName: "students" })',
+      rootCauseAnalysis:
+        'Simulated Firestore path guard check verifying that document IDs containing slashes, dots, or special characters are rejected by isValidId().',
+      vulnerableBeforeSnippet: 'match /students/{studentId} { allow read: if isAuthenticated(); }',
+      hardenedAfterSnippet:
+        'function isValidId(id) { return id is string && id.size() >= 1 && id.size() <= 128 && id.matches("^[a-zA-Z0-9_\\\\-]+$"); }',
+      verificationAssertion: 'BUG-CHK-423: Malformed document ID rejected by Pillar 2 isValidId() guard.',
+      targetReference: 'firestore_rules/SIM-423',
     },
   };
 

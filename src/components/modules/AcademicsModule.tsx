@@ -148,7 +148,7 @@ export const AcademicsModule: React.FC = () => {
 
   // Transcripts state
   const [selectedStudentForTranscript, setSelectedStudentForTranscript] = useState<string>(
-    currentRole === 'student' ? activeStudentId : (students[0]?.id || 'stu-3')
+    currentRole === 'student' ? activeStudentId : (students[0]?.id || '')
   );
 
   // Sync selected course and student when switching Staff or Student accounts
@@ -387,11 +387,13 @@ export const AcademicsModule: React.FC = () => {
     }
   };
 
-  const filteredCourses = courses.filter((c) => {
+  const filteredCourses = (courses || []).filter((c) => {
+    if (!c || typeof c !== 'object') return false;
+    const q = (searchFilter || '').toLowerCase();
     const matchesSearch =
-      c.course_code.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      c.course_name.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      c.instructor.toLowerCase().includes(searchFilter.toLowerCase());
+      String(c.course_code ?? '').toLowerCase().includes(q) ||
+      String(c.course_name ?? '').toLowerCase().includes(q) ||
+      String(c.instructor ?? '').toLowerCase().includes(q);
     const matchesDept = deptFilter === 'All' || c.department === deptFilter;
     return matchesSearch && matchesDept;
   });
@@ -456,18 +458,19 @@ export const AcademicsModule: React.FC = () => {
   };
 
   const filteredCirculars = useMemo(() => {
-    return principalCirculars.filter((cir) => {
+    return (principalCirculars || []).filter((cir) => {
+      if (!cir || typeof cir !== 'object') return false;
       if (currentRole === 'student' && cir.target_audience === 'Faculty & Staff') {
         return false;
       }
       if (circularCategoryFilter !== 'All' && cir.category !== circularCategoryFilter) return false;
-      if (circularSearch.trim()) {
-        const q = circularSearch.toLowerCase();
+      if ((circularSearch || '').trim()) {
+        const q = circularSearch.trim().toLowerCase();
         return (
-          cir.title.toLowerCase().includes(q) ||
-          (cir.body || cir.content || '').toLowerCase().includes(q) ||
-          (cir.reference_no || cir.reference_code || '').toLowerCase().includes(q) ||
-          cir.department.toLowerCase().includes(q)
+          String(cir.title ?? '').toLowerCase().includes(q) ||
+          String(cir.body || cir.content || '').toLowerCase().includes(q) ||
+          String(cir.reference_no || cir.reference_code || '').toLowerCase().includes(q) ||
+          String(cir.department ?? '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -1183,7 +1186,7 @@ export const AcademicsModule: React.FC = () => {
                               />
                             ) : (
                               <div className="w-7 h-7 rounded-full bg-slate-200 flex items-center justify-center font-bold text-[10px] text-slate-600">
-                                {stu.name.slice(0, 2).toUpperCase()}
+                                {String(stu.name || stu.student_id || 'ST').slice(0, 2).toUpperCase()}
                               </div>
                             )}
                             <div>

@@ -325,17 +325,19 @@ export const NotificationsModule: React.FC = () => {
   };
 
   const filteredCampaigns = useMemo(() => {
-    return notificationCampaigns.filter((cmp) => {
+    return (notificationCampaigns || []).filter((cmp) => {
+      if (!cmp || typeof cmp !== 'object') return false;
       if (historyCategoryFilter !== 'ALL' && cmp.category !== historyCategoryFilter) return false;
       if (historyPriorityFilter !== 'ALL' && cmp.priority !== historyPriorityFilter) return false;
-      if (historySearch.trim()) {
-        const q = historySearch.toLowerCase();
+      if ((historySearch || '').trim()) {
+        const q = historySearch.trim().toLowerCase();
         const matches =
-          cmp.title.toLowerCase().includes(q) ||
-          cmp.campaign_code.toLowerCase().includes(q) ||
-          cmp.message.toLowerCase().includes(q) ||
-          cmp.sender_name.toLowerCase().includes(q) ||
-          cmp.target_departments.some((d) => d.toLowerCase().includes(q));
+          String(cmp.title ?? '').toLowerCase().includes(q) ||
+          String(cmp.campaign_code ?? '').toLowerCase().includes(q) ||
+          String(cmp.message ?? '').toLowerCase().includes(q) ||
+          String(cmp.sender_name ?? '').toLowerCase().includes(q) ||
+          (Array.isArray(cmp.target_departments) &&
+            cmp.target_departments.some((d) => String(d ?? '').toLowerCase().includes(q)));
         if (!matches) return false;
       }
       return true;

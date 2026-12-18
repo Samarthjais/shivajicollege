@@ -27,20 +27,19 @@ import {
   WRANGLER_TOML_SNIPPET,
 } from '../../services/cloudflareDeployService';
 import { exportReportToCSV, exportReportToPDF } from '../../utils/reportExport';
-import { AuditActionType } from '../../types/erp';
 
 interface CloudflareDeployPanelProps {
   currentRole: string;
   activeActorId: string;
   activeActorName: string;
-  onLogAuditAction?: (action: {
-    action_type: AuditActionType;
-    module: string;
-    target_collection: string;
-    record_id: string;
-    summary: string;
-    details?: string;
-  }) => void;
+  onLogAuditAction?: (
+    action: string,
+    module: string,
+    targetId: string,
+    details: string,
+    severity?: 'info' | 'warning' | 'critical',
+    extra?: { reason?: string; old_value?: string; new_value?: string }
+  ) => void;
 }
 
 export const CloudflareDeployPanel: React.FC<CloudflareDeployPanelProps> = ({
@@ -65,14 +64,13 @@ export const CloudflareDeployPanel: React.FC<CloudflareDeployPanelProps> = ({
       setProbes(result.probes);
       setReport(result.report);
       if (logAudit && onLogAuditAction) {
-        onLogAuditAction({
-          action_type: 'SYSTEM_CONFIG_CHANGE',
-          module: 'Governance · Cloudflare Edge Readiness',
-          target_collection: 'cloudflare_deployments',
-          record_id: result.report.reportId,
-          summary: `Executed Cloudflare Pages & Edge Functions readiness probe (${result.report.readyChecksCount}/${result.report.totalChecks} checks ready, ${result.report.parityVerifiedRoutesCount} Edge routes verified)`,
-          details: `SHA-256 Manifest: ${result.report.manifestSha256Hash} | Actor: ${activeActorName} (${activeActorId})`,
-        });
+        onLogAuditAction(
+          'CLOUDFLARE_EDGE_READINESS_PROBE',
+          'Governance · Cloudflare Edge Readiness',
+          result.report.reportId,
+          `Executed Cloudflare Pages & Edge Functions readiness probe (${result.report.readyChecksCount}/${result.report.totalChecks} checks ready, ${result.report.parityVerifiedRoutesCount} Edge routes verified, SHA-256: ${result.report.manifestSha256Hash.slice(0, 16)}...)`,
+          'info'
+        );
       }
     } finally {
       setIsProbing(false);

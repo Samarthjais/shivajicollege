@@ -407,10 +407,14 @@ export const SecurityAuditTimeline: React.FC<SecurityAuditTimelineProps> = ({
                 onChange={(e) => setSimulationDomain(e.target.value as BugAuditDomainId)}
                 className="px-2 py-1 text-xs font-medium text-[#141413] bg-transparent focus:outline-none"
               >
-                <option value="STUDENT_PORTAL_RBAC">Sim: Student Portal / RBAC</option>
-                <option value="COURSE_REGISTRY_IMPORT">Sim: Course Registry / Import</option>
-                <option value="ATTENDANCE_EXAMS_FEES">Sim: Attendance / Exams / Fees</option>
-                <option value="AUDIT_HASH_EDGE_CASES">Sim: Audit Hash / Edge-Case</option>
+                <option value="STUDENT_PORTAL_RBAC">Sim: Domain II (Student Portal / RBAC)</option>
+                <option value="COURSE_REGISTRY_IMPORT">Sim: Domain I (Course Registry / Import)</option>
+                <option value="ATTENDANCE_EXAMS_FEES">Sim: Domain III (Attendance / Exams / Fees)</option>
+                <option value="AUDIT_HASH_EDGE_CASES">Sim: Domain IV (Audit Hash / Edge-Case)</option>
+                <option value="CAMPUS_OPERATIONS_MODULES">Sim: Domain V (Admissions / Hostel / Library)</option>
+                <option value="ENTERPRISE_FINANCE_HR_ASSETS">Sim: Domain VI (Payroll / Placements / GL)</option>
+                <option value="ACADEMIC_WORKFLOWS_UI_SAFETY">Sim: Domain VII (Timetable / CSV / UI Safety)</option>
+                <option value="FIRESTORE_API_SECURITY_HARDENING">Sim: Domain VIII (Firestore / API / Edge)</option>
               </select>
               <button
                 type="button"
@@ -463,11 +467,15 @@ export const SecurityAuditTimeline: React.FC<SecurityAuditTimelineProps> = ({
               onChange={(e) => setDomainFilter(e.target.value as 'ALL' | BugAuditDomainId)}
               className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
             >
-              <option value="ALL">All 4 ERP Domains</option>
-              <option value="COURSE_REGISTRY_IMPORT">Domain I: Course Registry &amp; Import</option>
-              <option value="STUDENT_PORTAL_RBAC">Domain II: Student Portal &amp; RBAC</option>
-              <option value="ATTENDANCE_EXAMS_FEES">Domain III: Attendance, Exams &amp; Fees</option>
-              <option value="AUDIT_HASH_EDGE_CASES">Domain IV: Audit Hash &amp; Edge-Case</option>
+              <option value="ALL">All 8 ERP Domains (#001–#500)</option>
+              <option value="COURSE_REGISTRY_IMPORT">Domain I: Course Registry &amp; Import (#001–#025)</option>
+              <option value="STUDENT_PORTAL_RBAC">Domain II: Student Portal &amp; RBAC (#026–#050)</option>
+              <option value="ATTENDANCE_EXAMS_FEES">Domain III: Attendance, Exams &amp; Fees (#051–#075)</option>
+              <option value="AUDIT_HASH_EDGE_CASES">Domain IV: Audit Hash &amp; Edge-Case (#076–#100)</option>
+              <option value="CAMPUS_OPERATIONS_MODULES">Domain V: Admissions, Hostel &amp; Library (#101–#200)</option>
+              <option value="ENTERPRISE_FINANCE_HR_ASSETS">Domain VI: Payroll, Placements &amp; GL (#201–#300)</option>
+              <option value="ACADEMIC_WORKFLOWS_UI_SAFETY">Domain VII: Timetable, Parent &amp; UI Safety (#301–#400)</option>
+              <option value="FIRESTORE_API_SECURITY_HARDENING">Domain VIII: Firestore, API &amp; Edge (#401–#500)</option>
             </select>
           </div>
 

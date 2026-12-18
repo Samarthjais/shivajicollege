@@ -262,7 +262,7 @@ export const BulkStudentEditModule: React.FC = () => {
   const [lastCompletedJob, setLastCompletedJob] = useState<BulkStudentEditJob | null>(null);
 
   // Mode 4: Privileged Protected Identifier Change State (Super Admin & Principal)
-  const [privTargetStudentId, setPrivTargetStudentId] = useState<string>(students[0]?.id || 'stu-1');
+  const [privTargetStudentId, setPrivTargetStudentId] = useState<string>(students[0]?.id || '');
   const [privNewStudentCode, setPrivNewStudentCode] = useState<string>('');
   const [privNewEmail, setPrivNewEmail] = useState<string>('');
   const [privReason, setPrivReason] = useState<string>(
@@ -313,17 +313,17 @@ export const BulkStudentEditModule: React.FC = () => {
       const stuStatus = s.enrollment_status || s.status || 'Enrolled';
       if (statusFilter !== 'ALL' && stuStatus !== statusFilter) return false;
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+      if ((searchQuery || '').trim()) {
+        const q = searchQuery.trim().toLowerCase();
         const match =
-          s.student_id.toLowerCase().includes(q) ||
-          s.name.toLowerCase().includes(q) ||
-          s.email.toLowerCase().includes(q) ||
-          (s.phone || '').toLowerCase().includes(q) ||
-          s.department.toLowerCase().includes(q) ||
-          (s.course || s.program || '').toLowerCase().includes(q) ||
-          (s.guardian_name || s.emergency_contact?.name || '').toLowerCase().includes(q) ||
-          (s.address || '').toLowerCase().includes(q);
+          String(s.student_id ?? '').toLowerCase().includes(q) ||
+          String(s.name ?? '').toLowerCase().includes(q) ||
+          String(s.email ?? '').toLowerCase().includes(q) ||
+          String(s.phone ?? '').toLowerCase().includes(q) ||
+          String(s.department ?? '').toLowerCase().includes(q) ||
+          String(s.course || s.program || '').toLowerCase().includes(q) ||
+          String(s.guardian_name || s.emergency_contact?.name || '').toLowerCase().includes(q) ||
+          String(s.address ?? '').toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;

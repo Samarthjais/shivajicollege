@@ -76,7 +76,9 @@ export interface AttendanceRecord {
   session_id?: string;
   allocation_id?: string;
   subject?: string;
+  program_id?: string;
   program?: string;
+  department?: string;
   academic_year?: string;
   year_of_study?: string;
   semester?: string;
@@ -680,6 +682,7 @@ export interface StudentLoginAccount {
   student_doc_id: string;
   student_name: string;
   email: string;
+  phone?: string;
   department: string;
   course: string;
   semester: string;
@@ -690,6 +693,8 @@ export interface StudentLoginAccount {
   login_status: StudentLoginStatus;
   activation_method: 'email_reset_link' | 'one_time_token' | 'temp_credential_handoff';
   must_change_password: boolean;
+  has_password_configured?: boolean;
+  activated_at?: string;
   activation_sent_at?: string;
   password_reset_triggered_at?: string;
   last_login_at?: string;
@@ -936,6 +941,7 @@ export interface ClassAllocation {
   subject: string;
   subject_category?: 'Core' | 'Elective';
   department: string;
+  program_id?: string;
   program: string;
   year_of_study?: string;
   semester: string;
@@ -986,9 +992,11 @@ export interface ProfessorWorkloadSummary {
 
 export interface AttendanceFilterSelection {
   academicYear: string;
+  programId?: string;
   program: string;
   yearOfStudy: string;
   semester: string;
+  department?: string;
   section: string;
   subjectId: string;
   courseId?: string;

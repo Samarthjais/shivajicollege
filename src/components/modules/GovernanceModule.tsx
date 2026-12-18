@@ -115,7 +115,7 @@ export const GovernanceModule: React.FC = () => {
   const [collectionFilter, setCollectionFilter] = useState<string>('ALL');
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
 
-  // 100-Point Bug & Security Audit State
+  // 500-Point Bug & Security Audit State
   const [bugAuditReport, setBugAuditReport] = useState<BugAudit100Report>(() =>
     runComprehensive100BugAudit()
   );
@@ -127,6 +127,8 @@ export const GovernanceModule: React.FC = () => {
   const [bugSearchQuery, setBugSearchQuery] = useState('');
   const [expandedBugCheckIds, setExpandedBugCheckIds] = useState<Record<string, boolean>>({});
   const [isRunningBugAudit, setIsRunningBugAudit] = useState(false);
+  const [bugPageSize, setBugPageSize] = useState<number>(50);
+  const [bugCurrentPage, setBugCurrentPage] = useState<number>(1);
 
   // Chronological Security Audit Timeline State
   const [timelineIncidents, setTimelineIncidents] = useState<SecurityAuditTimelineIncident[]>(() =>
@@ -148,6 +150,7 @@ export const GovernanceModule: React.FC = () => {
     setBugStatusFilter('ALL');
     setBugSeverityFilter('ALL');
     setBugSearchQuery(checkId);
+    setBugCurrentPage(1);
     setExpandedBugCheckIds((prev) => ({ ...prev, [checkId]: true }));
     setActiveTab('bug_audit_100');
   };
@@ -192,6 +195,30 @@ export const GovernanceModule: React.FC = () => {
     bugSearchQuery,
   ]);
 
+  // Reset pagination to page 1 whenever filters or page size change
+  useEffect(() => {
+    setBugCurrentPage(1);
+  }, [bugDomainFilter, bugStatusFilter, bugSeverityFilter, bugSearchQuery, bugPageSize]);
+
+  const totalBugPages = Math.max(1, Math.ceil(filteredBugChecks.length / Math.max(1, bugPageSize)));
+  const safeBugPage = Math.min(bugCurrentPage, totalBugPages);
+  const paginatedBugChecks = useMemo(() => {
+    const startIdx = (safeBugPage - 1) * bugPageSize;
+    return filteredBugChecks.slice(startIdx, startIdx + bugPageSize);
+  }, [filteredBugChecks, safeBugPage, bugPageSize]);
+
+  const handleExpandAllVisibleBugChecks = () => {
+    const next: Record<string, boolean> = { ...expandedBugCheckIds };
+    for (const c of paginatedBugChecks) {
+      next[c.id] = true;
+    }
+    setExpandedBugCheckIds(next);
+  };
+
+  const handleCollapseAllBugChecks = () => {
+    setExpandedBugCheckIds({});
+  };
+
   const handleExportBugAudit100Report = (format: 'csv' | 'pdf') => {
     const headers = [
       'Check ID',
@@ -220,14 +247,14 @@ export const GovernanceModule: React.FC = () => {
 
     if (format === 'csv') {
       exportReportToCSV({
-        filename: `Shivaji_College_100_Point_Bug_Security_Audit_${new Date().toISOString().slice(0, 10)}`,
+        filename: `Shivaji_College_500_Point_Bug_Security_Audit_${new Date().toISOString().slice(0, 10)}`,
         headers,
         rows,
       });
     } else {
       exportReportToPDF({
-        filename: `Shivaji_College_100_Point_Bug_Security_Audit_${new Date().toISOString().slice(0, 10)}`,
-        title: 'Shivaji College (DU) 100-Point ERP Bug, Security & Edge-Case Audit Report',
+        filename: `Shivaji_College_500_Point_Bug_Security_Audit_${new Date().toISOString().slice(0, 10)}`,
+        title: 'Shivaji College (DU) 500-Point ERP Bug, Security & Edge-Case Audit Report',
         subtitle: `Report ID: ${bugAuditReport.reportId} · Filter: ${bugDomainFilter} · Executed: ${bugAuditReport.executedAt.slice(0, 19).replace('T', ' ')} UTC`,
         generatedBy: `${activeStaffProfile.name} (${currentRole.toUpperCase()})`,
         summaryItems: [
@@ -417,7 +444,7 @@ export const GovernanceModule: React.FC = () => {
                 { id: 'accreditation', label: 'NAAC / NIRF Reports', icon: Award },
                 { id: 'exam_moderation', label: 'Exam Controller Lock', icon: Lock },
                 { id: 'audit_logs', label: 'Immutable Audit Trail', icon: ShieldCheck },
-                { id: 'bug_audit_100', label: '100-Bug Diagnostic Audit', icon: Bug },
+                { id: 'bug_audit_100', label: '500-Bug Diagnostic Audit', icon: Bug },
                 { id: 'security_timeline', label: 'Security Audit Timeline', icon: Clock },
                 { id: 'codebase_scanner', label: 'Codebase Health Scanner', icon: Code2 },
                 { id: 'cloudflare_deploy', label: 'Cloudflare Edge Deploy', icon: Globe },
@@ -940,7 +967,7 @@ export const GovernanceModule: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: INTERACTIVE 100-BUG DIAGNOSTIC AUDIT DASHBOARD */}
+      {/* TAB 4: INTERACTIVE 500-BUG DIAGNOSTIC AUDIT DASHBOARD */}
       {activeTab === 'bug_audit_100' && (
         <div className="space-y-6">
           {/* Top KPI Summary Strip */}
@@ -953,7 +980,7 @@ export const GovernanceModule: React.FC = () => {
                 {bugAuditReport.totalChecks}
               </div>
               <div className="text-[11px] text-[#635E56] mt-0.5 font-mono">
-                #001–#100 Categorized Suite
+                #001–#500 Categorized Suite (8 Domains)
               </div>
             </div>
 
@@ -992,10 +1019,10 @@ export const GovernanceModule: React.FC = () => {
                 Edge-Case Guards
               </div>
               <div className="text-2xl font-bold font-mono tabular-nums text-[#9E1B34] mt-1">
-                100%
+                {bugAuditReport.edgeCaseGuardsVerified}
               </div>
               <div className="text-[11px] text-[#635E56] mt-0.5">
-                Null, NaN, Infinity &amp; Leap-Year Hardened
+                Null, NaN, CSV Formula &amp; RBAC Hardened
               </div>
             </div>
 
@@ -1012,7 +1039,7 @@ export const GovernanceModule: React.FC = () => {
             </div>
           </div>
 
-          {/* 4 Domain Breakdown Cards (Clickable Domain Filters) */}
+          {/* 8 Domain Breakdown Cards (Clickable Domain Filters) */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             {bugAuditReport.domainSummaries.map((dom) => {
               const isSelected = bugDomainFilter === dom.domain;
@@ -1074,20 +1101,25 @@ export const GovernanceModule: React.FC = () => {
             })}
           </div>
 
-          {/* Filter & Action Toolbar + 100-Check Table */}
+          {/* Filter & Action Toolbar + Paginated 500-Check Explorer */}
           <div className="bg-white rounded-xl border border-[#E6E1DA] overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-[#E6E1DA] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#FAF8F5]">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-base font-serif font-bold text-[#141413]">
-                    100-Point ERP Bug, Security &amp; Edge-Case Verification Matrix
+                    500-Point ERP Bug, Security &amp; Edge-Case Verification Matrix
                   </h2>
                   <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-mono font-bold">
-                    {filteredBugChecks.length} of {bugAuditReport.totalChecks} Shown
+                    {filteredBugChecks.length} of {bugAuditReport.totalChecks} Matched · Showing{' '}
+                    {filteredBugChecks.length === 0
+                      ? 0
+                      : (safeBugPage - 1) * bugPageSize + 1}
+                    –
+                    {Math.min(safeBugPage * bugPageSize, filteredBugChecks.length)}
                   </span>
                 </div>
                 <p className="text-xs text-[#635E56] mt-0.5">
-                  Click any check row to inspect the live test payload, expected security/math invariant, actual runtime output, and hardened guard.
+                  Click any check row (#001–#500) to inspect the live test payload, expected security/math invariant, actual runtime output, and hardened guard.
                 </p>
               </div>
 
@@ -1107,7 +1139,7 @@ export const GovernanceModule: React.FC = () => {
                   className="px-3 py-1.5 rounded-lg bg-[#141413] hover:bg-[#2C2A28] text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRunningBugAudit ? 'animate-spin' : ''}`} />
-                  <span>Re-Run All 100 Checks</span>
+                  <span>Re-Run All 500 Checks</span>
                 </button>
 
                 <button
@@ -1116,7 +1148,7 @@ export const GovernanceModule: React.FC = () => {
                   className="px-3 py-1.5 rounded-lg border border-[#E6E1DA] bg-white hover:bg-[#F3EFEA] text-xs font-bold text-[#141413] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Export 100-Bug Audit CSV</span>
+                  <span>Export 500-Bug Audit CSV</span>
                 </button>
 
                 <button
@@ -1125,84 +1157,172 @@ export const GovernanceModule: React.FC = () => {
                   className="px-3 py-1.5 rounded-lg bg-[#9E1B34] hover:bg-[#82152A] text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  <span>Export 100-Bug Audit PDF</span>
+                  <span>Export 500-Bug Audit PDF</span>
                 </button>
               </div>
             </div>
 
-            {/* Filter Controls Bar */}
-            <div className="p-4 border-b border-[#E6E1DA] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-white">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#635E56] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={bugSearchQuery}
-                  onChange={(e) => setBugSearchQuery(e.target.value)}
-                  placeholder="Search check ID (#001), RBAC, UTR, leap year, GPA..."
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs focus:outline-none focus:border-[#9E1B34]"
-                />
+            {/* Filter & Pagination Controls Bar */}
+            <div className="p-4 border-b border-[#E6E1DA] space-y-3 bg-white">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#635E56] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={bugSearchQuery}
+                    onChange={(e) => setBugSearchQuery(e.target.value)}
+                    placeholder="Search check ID (#001–#500), CUET, ISBN, GST, CSV, Firestore..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs focus:outline-none focus:border-[#9E1B34]"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Filter className="w-3.5 h-3.5 text-[#635E56] shrink-0" />
+                  <select
+                    aria-label="Filter by Audit Domain"
+                    value={bugDomainFilter}
+                    onChange={(e) => setBugDomainFilter(e.target.value as 'ALL' | BugAuditDomainId)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
+                  >
+                    <option value="ALL">All 8 ERP Domains (500 Checks)</option>
+                    <option value="COURSE_REGISTRY_IMPORT">
+                      Domain I: Course Registry &amp; Import (#001–#025)
+                    </option>
+                    <option value="STUDENT_PORTAL_RBAC">
+                      Domain II: Student Portal &amp; RBAC (#026–#050)
+                    </option>
+                    <option value="ATTENDANCE_EXAMS_FEES">
+                      Domain III: Attendance, Exams &amp; Fees (#051–#075)
+                    </option>
+                    <option value="AUDIT_HASH_EDGE_CASES">
+                      Domain IV: Audit Hash &amp; Edge-Case Guards (#076–#100)
+                    </option>
+                    <option value="CAMPUS_OPERATIONS_MODULES">
+                      Domain V: Admissions, Hostel, Transport &amp; Library (#101–#200)
+                    </option>
+                    <option value="ENTERPRISE_FINANCE_HR_ASSETS">
+                      Domain VI: 7th CPC Payroll, Placements, Assets &amp; GL (#201–#300)
+                    </option>
+                    <option value="ACADEMIC_WORKFLOWS_UI_SAFETY">
+                      Domain VII: Timetable, Parent Portal &amp; CSV/UI Safety (#301–#400)
+                    </option>
+                    <option value="FIRESTORE_API_SECURITY_HARDENING">
+                      Domain VIII: Firestore 8-Pillar Rules, API &amp; Edge (#401–#500)
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <select
+                    aria-label="Filter by Severity"
+                    value={bugSeverityFilter}
+                    onChange={(e) =>
+                      setBugSeverityFilter(
+                        e.target.value as 'ALL' | 'critical' | 'high' | 'medium'
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
+                  >
+                    <option value="ALL">All Severities (Critical / High / Medium)</option>
+                    <option value="critical">Critical Security &amp; Data Invariants</option>
+                    <option value="high">High Priority Business Rules</option>
+                    <option value="medium">Medium Edge-Case &amp; Formatting Guards</option>
+                  </select>
+                </div>
+
+                <div>
+                  <select
+                    aria-label="Filter by Check Status"
+                    value={bugStatusFilter}
+                    onChange={(e) =>
+                      setBugStatusFilter(e.target.value as 'ALL' | 'PASSED' | 'FAILED')
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
+                  >
+                    <option value="ALL">All Statuses (Passed &amp; Failed)</option>
+                    <option value="PASSED">Passed Only ({bugAuditReport.passedCount})</option>
+                    <option value="FAILED">Failed Only ({bugAuditReport.failedCount})</option>
+                  </select>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <Filter className="w-3.5 h-3.5 text-[#635E56] shrink-0" />
-                <select
-                  aria-label="Filter by Audit Domain"
-                  value={bugDomainFilter}
-                  onChange={(e) => setBugDomainFilter(e.target.value as 'ALL' | BugAuditDomainId)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
-                >
-                  <option value="ALL">All 4 ERP Domains (100 Checks)</option>
-                  <option value="COURSE_REGISTRY_IMPORT">
-                    Domain I: Course Registry &amp; Import (#001–#025)
-                  </option>
-                  <option value="STUDENT_PORTAL_RBAC">
-                    Domain II: Student Portal &amp; RBAC (#026–#050)
-                  </option>
-                  <option value="ATTENDANCE_EXAMS_FEES">
-                    Domain III: Attendance, Exams &amp; Fees (#051–#075)
-                  </option>
-                  <option value="AUDIT_HASH_EDGE_CASES">
-                    Domain IV: Audit Hash &amp; Edge-Case Guards (#076–#100)
-                  </option>
-                </select>
-              </div>
+              {/* Pagination & Row Expansion Controls Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E6E1DA] text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExpandAllVisibleBugChecks}
+                    className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-[#FAF8F5] hover:bg-[#F3EFEA] text-[11px] font-mono font-bold text-[#141413] cursor-pointer"
+                  >
+                    Expand Visible Page ({paginatedBugChecks.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCollapseAllBugChecks}
+                    className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] text-[11px] font-mono font-bold text-[#635E56] cursor-pointer"
+                  >
+                    Collapse All
+                  </button>
+                  {bugDomainFilter !== 'ALL' ||
+                  bugSeverityFilter !== 'ALL' ||
+                  bugStatusFilter !== 'ALL' ||
+                  bugSearchQuery.trim() !== '' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBugDomainFilter('ALL');
+                        setBugSeverityFilter('ALL');
+                        setBugStatusFilter('ALL');
+                        setBugSearchQuery('');
+                      }}
+                      className="px-2.5 py-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-mono font-bold text-[#9E1B34] cursor-pointer"
+                    >
+                      Reset Filters
+                    </button>
+                  ) : null}
+                </div>
 
-              <div>
-                <select
-                  aria-label="Filter by Severity"
-                  value={bugSeverityFilter}
-                  onChange={(e) =>
-                    setBugSeverityFilter(
-                      e.target.value as 'ALL' | 'critical' | 'high' | 'medium'
-                    )
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
-                >
-                  <option value="ALL">All Severities (Critical / High / Medium)</option>
-                  <option value="critical">Critical Security &amp; Data Invariants</option>
-                  <option value="high">High Priority Business Rules</option>
-                  <option value="medium">Medium Edge-Case &amp; Formatting Guards</option>
-                </select>
-              </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-mono text-[#635E56]">Rows per page:</span>
+                  <select
+                    aria-label="Rows per page"
+                    value={bugPageSize}
+                    onChange={(e) => setBugPageSize(Number(e.target.value))}
+                    className="px-2 py-1 rounded border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-mono font-bold text-[#141413]"
+                  >
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                    <option value={250}>250 / page</option>
+                    <option value={500}>All 500</option>
+                  </select>
 
-              <div>
-                <select
-                  aria-label="Filter by Check Status"
-                  value={bugStatusFilter}
-                  onChange={(e) =>
-                    setBugStatusFilter(e.target.value as 'ALL' | 'PASSED' | 'FAILED')
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E1DA] bg-[#FAF8F5] text-xs font-semibold text-[#141413] focus:outline-none focus:border-[#9E1B34]"
-                >
-                  <option value="ALL">All Statuses (Passed &amp; Failed)</option>
-                  <option value="PASSED">Passed Only ({bugAuditReport.passedCount})</option>
-                  <option value="FAILED">Failed Only ({bugAuditReport.failedCount})</option>
-                </select>
+                  <div className="flex items-center gap-1 ml-1">
+                    <button
+                      type="button"
+                      disabled={safeBugPage <= 1}
+                      onClick={() => setBugCurrentPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] disabled:opacity-40 text-xs font-mono font-bold text-[#141413] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      Prev
+                    </button>
+                    <span className="px-2.5 py-1 font-mono text-[11px] font-bold text-[#141413]">
+                      Page {safeBugPage} of {totalBugPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeBugPage >= totalBugPages}
+                      onClick={() => setBugCurrentPage((p) => Math.min(totalBugPages, p + 1))}
+                      className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] disabled:opacity-40 text-xs font-mono font-bold text-[#141413] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            {/* 100 Checks Table */}
-            <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
+            {/* 500 Checks Table */}
+            <div className="overflow-x-auto max-h-[680px] overflow-y-auto">
               <table className="w-full text-left border-collapse">
                 <thead className="sticky top-0 z-10">
                   <tr className="bg-[#FAF8F5] border-b border-[#E6E1DA] text-[11px] font-mono uppercase text-[#635E56]">
@@ -1215,14 +1335,14 @@ export const GovernanceModule: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E6E1DA] text-xs">
-                  {filteredBugChecks.length === 0 ? (
+                  {paginatedBugChecks.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-[#635E56]">
                         No bug audit checks match your current filter criteria.
                       </td>
                     </tr>
                   ) : (
-                    filteredBugChecks.map((chk) => {
+                    paginatedBugChecks.map((chk) => {
                       const isExpanded = Boolean(expandedBugCheckIds[chk.id]);
                       return (
                         <React.Fragment key={chk.id}>
@@ -1342,6 +1462,60 @@ export const GovernanceModule: React.FC = () => {
                 </tbody>
               </table>
             </div>
+
+            {/* Bottom Pagination Footer */}
+            {filteredBugChecks.length > bugPageSize && (
+              <div className="px-4 py-3 border-t border-[#E6E1DA] bg-[#FAF8F5] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="font-mono text-[#635E56]">
+                  Showing checks{' '}
+                  <span className="font-bold text-[#141413]">
+                    {(safeBugPage - 1) * bugPageSize + 1}
+                  </span>{' '}
+                  to{' '}
+                  <span className="font-bold text-[#141413]">
+                    {Math.min(safeBugPage * bugPageSize, filteredBugChecks.length)}
+                  </span>{' '}
+                  of <span className="font-bold text-[#141413]">{filteredBugChecks.length}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeBugPage <= 1}
+                    onClick={() => setBugCurrentPage(1)}
+                    className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] disabled:opacity-40 text-xs font-mono font-bold text-[#141413] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    First
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeBugPage <= 1}
+                    onClick={() => setBugCurrentPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] disabled:opacity-40 text-xs font-mono font-bold text-[#141413] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Prev
+                  </button>
+                  <span className="px-3 py-1 font-mono text-xs font-bold text-[#9E1B34]">
+                    Page {safeBugPage} / {totalBugPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeBugPage >= totalBugPages}
+                    onClick={() => setBugCurrentPage((p) => Math.min(totalBugPages, p + 1))}
+                    className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] disabled:opacity-40 text-xs font-mono font-bold text-[#141413] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Next
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeBugPage >= totalBugPages}
+                    onClick={() => setBugCurrentPage(totalBugPages)}
+                    className="px-2.5 py-1 rounded border border-[#E6E1DA] bg-white hover:bg-[#FAF8F5] disabled:opacity-40 text-xs font-mono font-bold text-[#141413] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Last
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

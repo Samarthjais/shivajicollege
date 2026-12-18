@@ -64,7 +64,7 @@ service cloud.firestore {
 
     function canManageStudentsAdmin() {
       return isSuperAdminEmail() ||
-        getUserRole() in ["super_admin", "principal"];
+        getUserRole() in ["super_admin", "principal", "college_admin"];
     }
 
     function canEditCentralCourses() {
@@ -99,7 +99,7 @@ service cloud.firestore {
       return isSuperAdminEmail() || (
         getUserRole() == "super_admin"
       ) || (
-        getUserRole() == "principal" && getUserOrganizationId() == orgId
+        getUserRole() in ["principal", "college_admin"] && getUserOrganizationId() == orgId
       );
     }
 
@@ -224,8 +224,18 @@ service cloud.firestore {
     // ===============================================================
     // 3B. Student Login Accounts (/student_accounts/{accountId})
     // Accessible only to Super Admin, Principal, & Authorized Bulk Editors
-    // or the authenticated student owner (read-only / activation)
+    // or the authenticated student owner (read-only / activation).
+    // NEVER permits plain-text passwords, OTP codes, or activation secrets.
     // ===============================================================
+    function hasNoPlainTextStudentSecrets() {
+      return !('password' in request.resource.data) &&
+        !('plain_password' in request.resource.data) &&
+        !('otp' in request.resource.data) &&
+        !('otp_code' in request.resource.data) &&
+        !('activation_secret' in request.resource.data) &&
+        !('ephemeral_one_time_token' in request.resource.data);
+    }
+
     match /student_accounts/{accountId} {
       allow read: if (
         canBulkEditStudents() &&
@@ -237,21 +247,26 @@ service cloud.firestore {
           resource.data.student_profile_id == getUserStudentId()
         )
       );
-      allow create, delete: if canManageStudentsAdmin() &&
+      allow create: if canManageStudentsAdmin() &&
         isAuthorizedOrgAdmin(request.resource.data.organization_id) &&
-        request.resource.data.role == "student";
-      allow update: if (
-        canBulkEditStudents() &&
-        isAuthorizedOrgBulkEditor(resource.data.organization_id) &&
         request.resource.data.role == "student" &&
-        request.resource.data.organization_id == resource.data.organization_id &&
-        request.resource.data.auth_uid == resource.data.auth_uid
-      ) || (
-        isAuthenticated() &&
-        (resource.data.auth_uid == request.auth.uid || resource.data.student_id == getUserStudentId()) &&
-        request.resource.data.role == "student" &&
-        request.resource.data.student_id == resource.data.student_id &&
-        request.resource.data.organization_id == resource.data.organization_id
+        hasNoPlainTextStudentSecrets();
+      allow delete: if canManageStudentsAdmin() &&
+        isAuthorizedOrgAdmin(resource.data.organization_id);
+      allow update: if hasNoPlainTextStudentSecrets() && (
+        (
+          canBulkEditStudents() &&
+          isAuthorizedOrgBulkEditor(resource.data.organization_id) &&
+          request.resource.data.role == "student" &&
+          request.resource.data.organization_id == resource.data.organization_id &&
+          request.resource.data.auth_uid == resource.data.auth_uid
+        ) || (
+          isAuthenticated() &&
+          (resource.data.auth_uid == request.auth.uid || resource.data.student_id == getUserStudentId()) &&
+          request.resource.data.role == "student" &&
+          request.resource.data.student_id == resource.data.student_id &&
+          request.resource.data.organization_id == resource.data.organization_id
+        )
       );
     }
 

@@ -189,12 +189,14 @@ export const StudentsModule: React.FC = () => {
     setProgramFilter('All');
   };
 
-  // 7-Level Dependent Professor Attendance Filter States (Strict Order 1 -> 7)
-  // 1. Academic Year | 2. Course / Programme | 3. Year of Study | 4. Semester | 5. Section / Class | 6. Subject | 7. Attendance Date
-  const [attendanceAcademicYear, setAttendanceAcademicYear] = useState<string>('2026-2027');
+  // 8-Level Dependent Professor Attendance Filter States (Synchronised with Central Student-Course Records)
+  // 1. Course | 2. Academic Year | 3. Year of Study | 4. Semester | 5. Department | 6. Section / Class | 7. Subject | 8. Attendance Date
+  const [attendanceProgramId, setAttendanceProgramId] = useState<string>('');
   const [attendanceProgram, setAttendanceProgram] = useState<string>('');
+  const [attendanceAcademicYear, setAttendanceAcademicYear] = useState<string>('2026-2027');
   const [attendanceYearOfStudy, setAttendanceYearOfStudy] = useState<string>('');
   const [attendanceSemester, setAttendanceSemester] = useState<string>('');
+  const [attendanceDepartment, setAttendanceDepartment] = useState<string>('');
   const [attendanceSection, setAttendanceSection] = useState<string>('');
   const [attendanceCourseId, setAttendanceCourseId] = useState<string>(courses[0]?.id || 'crs-1');
   const [attendanceDate, setAttendanceDate] = useState<string>(serverDateIST || new Date().toISOString().split('T')[0]);
@@ -232,7 +234,7 @@ export const StudentsModule: React.FC = () => {
 
   // Backdated Attendance Correction Request Modal State
   const [showCorrectionModal, setShowCorrectionModal] = useState(false);
-  const [correctionStudentId, setCorrectionStudentId] = useState<string>(students[0]?.student_id || 'STU-2026-0101');
+  const [correctionStudentId, setCorrectionStudentId] = useState<string>(students[0]?.student_id || '');
   const [correctionCourseId, setCorrectionCourseId] = useState<string>(courses[0]?.id || 'crs-1');
   const [correctionDate, setCorrectionDate] = useState<string>('2026-10-24');
   const [correctionStatus, setCorrectionStatus] = useState<AttendanceStatus>('Present');
@@ -315,15 +317,17 @@ export const StudentsModule: React.FC = () => {
     });
   }, [classAllocations, currentRole, activeStaffProfile]);
 
-  // 2. Compute 7-Level Dependent Filter Cascade in Strict Order (1 -> 7)
+  // 2. Compute 8-Level Dependent Filter Cascade in Strict Order (1 -> 8) from Central Course & Uploaded Student Records
   const attendanceFilterCascade = useMemo(() => {
     return computeDependentAttendanceFilterCascade({
       assignedAllocations: assignedProfessorAllocations,
       currentSelection: {
-        academicYear: attendanceAcademicYear,
+        programId: attendanceProgramId,
         program: attendanceProgram,
+        academicYear: attendanceAcademicYear,
         yearOfStudy: attendanceYearOfStudy,
         semester: attendanceSemester,
+        department: attendanceDepartment,
         section: attendanceSection,
         subjectId: attendanceCourseId,
         attendanceDate,
@@ -332,10 +336,12 @@ export const StudentsModule: React.FC = () => {
     });
   }, [
     assignedProfessorAllocations,
-    attendanceAcademicYear,
+    attendanceProgramId,
     attendanceProgram,
+    attendanceAcademicYear,
     attendanceYearOfStudy,
     attendanceSemester,
+    attendanceDepartment,
     attendanceSection,
     attendanceCourseId,
     attendanceDate,
@@ -345,17 +351,23 @@ export const StudentsModule: React.FC = () => {
   // Keep dependent filter states synchronized whenever a parent filter or class allocation changes
   useEffect(() => {
     const resolved = attendanceFilterCascade.resolvedSelection;
-    if (resolved.academicYear && resolved.academicYear !== attendanceAcademicYear) {
-      setAttendanceAcademicYear(resolved.academicYear);
+    if (resolved.programId && resolved.programId !== attendanceProgramId) {
+      setAttendanceProgramId(resolved.programId);
     }
     if (resolved.program && resolved.program !== attendanceProgram) {
       setAttendanceProgram(resolved.program);
+    }
+    if (resolved.academicYear && resolved.academicYear !== attendanceAcademicYear) {
+      setAttendanceAcademicYear(resolved.academicYear);
     }
     if (resolved.yearOfStudy && resolved.yearOfStudy !== attendanceYearOfStudy) {
       setAttendanceYearOfStudy(resolved.yearOfStudy);
     }
     if (resolved.semester && resolved.semester !== attendanceSemester) {
       setAttendanceSemester(resolved.semester);
+    }
+    if (resolved.department && resolved.department !== attendanceDepartment) {
+      setAttendanceDepartment(resolved.department);
     }
     if (resolved.section && resolved.section !== attendanceSection) {
       setAttendanceSection(resolved.section);
@@ -365,10 +377,12 @@ export const StudentsModule: React.FC = () => {
     }
   }, [
     attendanceFilterCascade.resolvedSelection,
-    attendanceAcademicYear,
+    attendanceProgramId,
     attendanceProgram,
+    attendanceAcademicYear,
     attendanceYearOfStudy,
     attendanceSemester,
+    attendanceDepartment,
     attendanceSection,
     attendanceCourseId,
   ]);
@@ -377,10 +391,12 @@ export const StudentsModule: React.FC = () => {
 
   // Quick-select preset handler to jump directly to a specific assigned ClassAllocation
   const handleSelectAssignedClassPreset = (alloc: ClassAllocation) => {
-    setAttendanceAcademicYear(alloc.academic_year);
+    setAttendanceProgramId(alloc.program_id || '');
     setAttendanceProgram(alloc.program);
+    setAttendanceAcademicYear(alloc.academic_year);
     setAttendanceYearOfStudy(alloc.year_of_study || '3rd Year');
     setAttendanceSemester(alloc.semester);
+    setAttendanceDepartment(alloc.department || '');
     setAttendanceSection(alloc.section);
     setAttendanceCourseId(alloc.course_id);
   };
@@ -591,7 +607,7 @@ export const StudentsModule: React.FC = () => {
     if (!newStudentName) return;
 
     createStudent({
-      student_id: `STU-2026-${String(students.length + 101).padStart(4, '0')}`,
+      student_id: `STU-2026-${String(students.length + 1001).padStart(4, '0')}`,
       name: newStudentName,
       email: newStudentEmail || `${newStudentName.toLowerCase().replace(/\s+/g, '.')}@shivaji.du.ac.in`,
       phone: newStudentPhone || '+91 98100 12345',
@@ -827,6 +843,10 @@ export const StudentsModule: React.FC = () => {
   const handleRequestCorrectionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const stu = students.find((s) => s.student_id === correctionStudentId || s.id === correctionStudentId) || students[0];
+    if (!stu && !correctionStudentId.trim()) {
+      setAttendanceBannerMsg({ type: 'error', text: 'Please select or enter a valid enrolled Student ID for attendance correction.' });
+      return;
+    }
     const crs = courses.find((c) => c.id === correctionCourseId || c.course_code === correctionCourseId) || courses[0];
     const existingRec = attendanceRecords.find(
       (r) =>
@@ -1541,15 +1561,47 @@ export const StudentsModule: React.FC = () => {
               </div>
             </div>
 
-            {/* Dependent 7-Level Filter Grid in Exact Required Order */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
-              {/* 1. Academic Year */}
+            {/* Dependent 8-Level Central Course-Synchronised Filter Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-3">
+              {/* 1. Course (Direct from Central Student-Course Registry) */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  1. Academic Year
+                  1. Course
                 </label>
                 <select
-                  aria-label="1. Academic Year"
+                  aria-label="1. Course"
+                  value={attendanceFilterCascade.resolvedSelection.program}
+                  onChange={(e) => {
+                    const selectedName = e.target.value;
+                    const opt = attendanceFilterCascade.courseOptions.find(
+                      (c) => c.programName === selectedName || c.programId === selectedName
+                    );
+                    setAttendanceProgram(opt?.programName || selectedName);
+                    setAttendanceProgramId(opt?.programId || '');
+                  }}
+                  className="w-full text-xs font-semibold bg-white border border-slate-200 rounded-md px-2 py-1.5 text-slate-900 outline-hidden focus:border-indigo-500"
+                >
+                  {attendanceFilterCascade.courseOptions.map((c) => {
+                    const centralProg = programs.find(
+                      (p) => p.id === c.programId || p.name.toLowerCase() === c.programName.toLowerCase()
+                    );
+                    const codeTag = centralProg?.code || c.programId;
+                    return (
+                      <option key={c.programId} value={c.programName}>
+                        {c.programName} ({codeTag})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {/* 2. Academic Year */}
+              <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  2. Academic Year
+                </label>
+                <select
+                  aria-label="2. Academic Year"
                   value={attendanceFilterCascade.resolvedSelection.academicYear}
                   onChange={(e) => {
                     setAttendanceAcademicYear(e.target.value);
@@ -1564,28 +1616,7 @@ export const StudentsModule: React.FC = () => {
                 </select>
               </div>
 
-              {/* 2. Course / Programme */}
-              <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  2. Course / Programme
-                </label>
-                <select
-                  aria-label="2. Course / Programme"
-                  value={attendanceFilterCascade.resolvedSelection.program}
-                  onChange={(e) => {
-                    setAttendanceProgram(e.target.value);
-                  }}
-                  className="w-full text-xs font-semibold bg-white border border-slate-200 rounded-md px-2 py-1.5 text-slate-900 outline-hidden focus:border-indigo-500"
-                >
-                  {attendanceFilterCascade.programs.map((prog) => (
-                    <option key={prog} value={prog}>
-                      {prog}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* 3. Year of Study (Stored & Filtered Separately from Academic Year) */}
+              {/* 3. Year of Study */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                   3. Year of Study
@@ -1606,10 +1637,10 @@ export const StudentsModule: React.FC = () => {
                 </select>
               </div>
 
-              {/* 4. Semester / Annual Term */}
+              {/* 4. Semester */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  4. Semester / Term
+                  4. Semester
                 </label>
                 <select
                   aria-label="4. Semester"
@@ -1627,13 +1658,34 @@ export const StudentsModule: React.FC = () => {
                 </select>
               </div>
 
-              {/* 5. Section / Class */}
+              {/* 5. Department */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  5. Section / Class
+                  5. Department
                 </label>
                 <select
-                  aria-label="5. Section / Class"
+                  aria-label="5. Department"
+                  value={attendanceFilterCascade.resolvedSelection.department}
+                  onChange={(e) => {
+                    setAttendanceDepartment(e.target.value);
+                  }}
+                  className="w-full text-xs font-semibold bg-white border border-slate-200 rounded-md px-2 py-1.5 text-slate-900 outline-hidden focus:border-indigo-500"
+                >
+                  {attendanceFilterCascade.departments.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 6. Section / Class */}
+              <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  6. Section / Class
+                </label>
+                <select
+                  aria-label="6. Section / Class"
                   value={attendanceFilterCascade.resolvedSelection.section}
                   onChange={(e) => {
                     setAttendanceSection(e.target.value);
@@ -1648,13 +1700,13 @@ export const StudentsModule: React.FC = () => {
                 </select>
               </div>
 
-              {/* 6. Subject */}
+              {/* 7. Subject */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  6. Subject
+                  7. Subject
                 </label>
                 <select
-                  aria-label="6. Subject"
+                  aria-label="7. Subject"
                   value={attendanceFilterCascade.resolvedSelection.courseId}
                   onChange={(e) => {
                     setAttendanceCourseId(e.target.value);
@@ -1669,11 +1721,11 @@ export const StudentsModule: React.FC = () => {
                 </select>
               </div>
 
-              {/* 7. Attendance Date */}
+              {/* 8. Attendance Date */}
               <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-2.5">
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    7. Attendance Date
+                    8. Attendance Date
                   </label>
                   <button
                     type="button"
@@ -1694,7 +1746,7 @@ export const StudentsModule: React.FC = () => {
                   </button>
                   <input
                     type="date"
-                    aria-label="7. Attendance Date"
+                    aria-label="8. Attendance Date"
                     value={attendanceDate}
                     onChange={(e) => setAttendanceDate(e.target.value)}
                     className="w-full text-[11px] font-mono font-semibold text-slate-900 bg-transparent px-1 py-0.5 outline-hidden cursor-pointer"

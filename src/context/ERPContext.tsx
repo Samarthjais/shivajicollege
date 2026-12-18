@@ -22,6 +22,10 @@ import {
   collection,
   onSnapshot,
   signInWithGooglePopup,
+  signInWithFirebaseEmail,
+  registerOrSignInStudentFirebase,
+  updateCurrentStudentFirebasePassword,
+  sendFirebasePasswordReset,
   signOutFirebase,
   writeAuditLogToFirestore,
   persistEntityMutationToFirestore,
@@ -84,6 +88,9 @@ import {
 import {
   initialUniversity,
   initialStudents,
+  LEGACY_DEMO_STUDENT_IDS,
+  isLegacyDemoStudentRecord,
+  generateNextOfficialStudentId,
   initialCourses,
   initialDegreePrograms,
   initialApplicants,
@@ -110,6 +117,7 @@ import {
   initialPayrollRecords,
   initialAuditLogs,
   initialStudentLoginAccounts,
+  LEGACY_DEMO_STUDENT_ACCOUNT_IDS,
   initialStudentImportJobs,
   initialStudentAssignments,
   initialNotificationTemplates,
@@ -157,6 +165,7 @@ import {
   validateCourseDeletionGuard,
   propagateCentralCourseUpdateAcrossERP,
   propagateCentralProgramUpdateAcrossERP,
+  synchronizeCentralCoursesAndAllocations,
 } from '../services/courseRegistryService';
 import {
   FeatureControlItem,
@@ -248,7 +257,7 @@ interface ERPContextType {
   setIsAIAssistantOpen: (open: boolean) => void;
   firebaseConnected: boolean;
   firebaseUserEmail: string | null;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: (portalContext?: 'student' | 'staff' | 'parent') => Promise<void>;
 
   // Role-Based Access Control (12 Roles)
   isAuthenticated: boolean;
@@ -332,7 +341,8 @@ interface ERPContextType {
     address?: string;
     enrollment_status?: string;
     activation_method: 'email_reset_link' | 'one_time_token' | 'temp_credential_handoff';
-  }) => Promise<{ student: Student; account: StudentLoginAccount; ephemeralToken?: string } | null>;
+    initial_password?: string;
+  }) => Promise<{ student: Student; account: StudentLoginAccount; ephemeralToken?: string; activationLink?: string } | null>;
   executeBulkStudentImport: (params: {
     file_name: string;
     file_type: 'CSV' | 'XLSX';
@@ -354,9 +364,99 @@ interface ERPContextType {
   retryFailedImportProvisioning: (studentId: string) => Promise<boolean>;
   manageStudentLoginAccount: (
     studentId: string,
-    action: 'send_activation' | 'trigger_password_reset' | 'generate_one_time_token' | 'toggle_suspend' | 'unlock_account' | 'retry_provisioning'
-  ) => Promise<{ success: boolean; message: string; ephemeralToken?: string }>;
+    action:
+      | 'send_activation'
+      | 'reset_to_pending_activation'
+      | 'trigger_password_reset'
+      | 'generate_one_time_token'
+      | 'toggle_suspend'
+      | 'unlock_account'
+      | 'retry_provisioning'
+  ) => Promise<{ success: boolean; message: string; ephemeralToken?: string; activationLink?: string }>;
   activateStudentAccountFirstLogin: (identifier: string) => boolean;
+  authenticateStudentWithBackend: (params: {
+    identifier: string;
+    password?: string;
+    otpGrantToken?: string;
+    otpCode?: string;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: string;
+    remainingAttempts?: number;
+    retryAfterSeconds?: number;
+    student?: Student;
+  }>;
+  requestStudentOtpFromBackend: (params: {
+    identifier: string;
+    contactIdentifier?: string;
+    channel: 'email' | 'sms';
+    purpose: 'activation' | 'login_otp' | 'password_reset';
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: string;
+    retryAfterSeconds?: number;
+    challengeId?: string;
+    studentId?: string;
+    maskedDestination?: string;
+    expiresInSeconds?: number;
+    resendCooldownSeconds?: number;
+    providerStatus?: {
+      providerConfigured: boolean;
+      providerName: string;
+      missingEnvVars: string[];
+      setupNotice: string;
+    };
+    dispatchPreview?: {
+      otpCode: string;
+      activationCode?: string;
+      activationLink?: string;
+      expiresAtIso: string;
+    };
+  }>;
+  verifyStudentOtpWithBackend: (params: {
+    identifier: string;
+    otpOrCode: string;
+    purpose: 'activation' | 'login_otp' | 'password_reset';
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: string;
+    remainingAttempts?: number;
+    verificationGrantToken?: string;
+    studentId?: string;
+  }>;
+  completeStudentAccountActivationWithBackend: (params: {
+    identifier: string;
+    contactIdentifier?: string;
+    verificationGrantToken?: string;
+    otpOrActivationCode?: string;
+    newPassword: string;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: string;
+    student?: Student;
+  }>;
+  resetStudentPasswordWithBackend: (params: {
+    identifier: string;
+    contactIdentifier?: string;
+    verificationGrantToken?: string;
+    otpCode?: string;
+    newPassword: string;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    errorCode?: string;
+  }>;
+  changeOwnStudentPassword: (params: {
+    currentPassword: string;
+    newPassword: string;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+  }>;
   submitStudentAssignment: (assignmentId: string) => void;
 
   // Bulk Student Data Editing & Correction Actions
@@ -731,28 +831,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [rawStudents, setStudents] = useState<Student[]>(() => {
     const loaded = loadFromStorage('students', initialStudents);
-    const existingIds = new Set(loaded.map((s) => s.student_id));
-    const missingFixtures = initialStudents.filter((s) => !existingIds.has(s.student_id));
-    const merged = [...loaded, ...missingFixtures];
-    return merged.map((s) => {
-      const init = initialStudents.find((initS) => initS.student_id === s.student_id || initS.id === s.id);
+    // Purge legacy hardcoded demo students while preserving all genuine or uploaded student records
+    const genuineStudents = loaded.filter((s) => s && !isLegacyDemoStudentRecord(s));
+    return genuineStudents.map((s) => {
       const enriched = enrichAuthoritativeStudentRecord({
-        ...init,
         ...s,
-        photo_url: s.photo_url || init?.photo_url,
-        emergency_contact: s.emergency_contact || init?.emergency_contact,
-        bio: s.bio || init?.bio,
-        attendance_rate: s.attendance_rate ?? init?.attendance_rate ?? 95,
-        year_level: s.year_level || s.semester || init?.semester,
-        year_of_study: s.year_of_study || init?.year_of_study,
-        academic_year: s.academic_year || init?.academic_year || '2026-2027',
-        section: s.section || init?.section,
-        academic_structure: s.academic_structure || init?.academic_structure,
-        enrolled_subjects: s.enrolled_subjects || init?.enrolled_subjects,
-        enrolled_course_ids: s.enrolled_course_ids || init?.enrolled_course_ids,
-        owner_id: s.owner_id || init?.owner_id || s.id,
-        assigned_staff_id: s.assigned_staff_id || init?.assigned_staff_id || 'FAC-1001',
-        assigned_staff_ids: s.assigned_staff_ids || init?.assigned_staff_ids || ['FAC-1001', 'BUR-DU-05'],
+        attendance_rate: s.attendance_rate ?? 95,
+        year_level: s.year_level || s.semester,
+        academic_year: s.academic_year || '2026-2027',
+        owner_id: s.owner_id || s.id,
+        assigned_staff_id: s.assigned_staff_id || 'FAC-1001',
+        assigned_staff_ids: s.assigned_staff_ids || ['FAC-1001', 'BUR-DU-05'],
       });
       return linkStudentToCentralCourseRegistry(enriched, initialDegreePrograms, initialCourses);
     });
@@ -896,9 +985,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
   });
-  const [rawStudentLoginAccounts, setStudentLoginAccounts] = useState<StudentLoginAccount[]>(() =>
-    loadFromStorage('studentLoginAccounts', initialStudentLoginAccounts)
-  );
+  const [rawStudentLoginAccounts, setStudentLoginAccounts] = useState<StudentLoginAccount[]>(() => {
+    const loaded = loadFromStorage('studentLoginAccounts', initialStudentLoginAccounts);
+    return loaded.filter(
+      (acc) =>
+        acc &&
+        !LEGACY_DEMO_STUDENT_ACCOUNT_IDS.has(acc.id) &&
+        !LEGACY_DEMO_STUDENT_ACCOUNT_IDS.has(acc.student_id) &&
+        !LEGACY_DEMO_STUDENT_IDS.has(acc.student_doc_id)
+    );
+  });
   const [rawStudentImportJobs, setStudentImportJobs] = useState<StudentImportJob[]>(() =>
     loadFromStorage('studentImportJobs', initialStudentImportJobs)
   );
@@ -1141,6 +1237,58 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Array.from(byId.values());
   });
 
+  // Synchronize central courses, student course enrolments, and professor class allocations with backend on mount / refresh
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch('/api/attendance/sync-course-records', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            students: rawStudents,
+            programs,
+            courses: rawCourses,
+            classAllocations,
+          }),
+        });
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        if (cancelled || !data?.success) return;
+        if (Array.isArray(data.programs) && data.programs.length > 0) {
+          setPrograms(data.programs);
+        }
+        if (Array.isArray(data.courses) && data.courses.length > 0) {
+          setCourses(data.courses);
+        }
+        if (Array.isArray(data.students) && data.students.length > 0) {
+          setStudents(data.students);
+        }
+        if (Array.isArray(data.classAllocations) && data.classAllocations.length > 0) {
+          setClassAllocations(data.classAllocations);
+        }
+      } catch {
+        // Offline fallback: run local synchronization
+        const localSynced = synchronizeCentralCoursesAndAllocations({
+          students: rawStudents,
+          programs,
+          courses: rawCourses,
+          classAllocations,
+          faculty: rawFaculty,
+        });
+        if (!cancelled) {
+          setPrograms(localSynced.programs);
+          setCourses(localSynced.courses);
+          setStudents(localSynced.students);
+          setClassAllocations(localSynced.classAllocations);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const [attendanceCorrections, setAttendanceCorrections] = useState<AttendanceCorrectionRequest[]>(() =>
     loadFromStorage('attendanceCorrections', [
       {
@@ -1195,11 +1343,22 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [configLoadFailed, setConfigLoadFailed] = useState<boolean>(false);
 
   // Role-Based Access Control & Dual-Portal Login State
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
-    loadFromStorage('isAuthenticated', false)
+  const [currentRole, setCurrentRoleState] = useState<UserRole>(() =>
+    loadFromStorage('currentRole', 'principal')
   );
-  const [currentRole, setCurrentRoleState] = useState<UserRole>(() => loadFromStorage('currentRole', 'student'));
-  const [activeStudentId, setActiveStudentId] = useState<string>(() => loadFromStorage('activeStudentId', 'stu-3'));
+  const [activeStudentId, setActiveStudentId] = useState<string>(() => {
+    const storedId = loadFromStorage('activeStudentId', '');
+    return LEGACY_DEMO_STUDENT_IDS.has(storedId) ? '' : storedId;
+  });
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    const storedAuth = loadFromStorage('isAuthenticated', false);
+    const storedRole = loadFromStorage<UserRole>('currentRole', 'principal');
+    const storedStuId = loadFromStorage('activeStudentId', '');
+    if (storedRole === 'student' && (!storedStuId || LEGACY_DEMO_STUDENT_IDS.has(storedStuId))) {
+      return false;
+    }
+    return storedAuth;
+  });
   const [isLoginPortalOpen, setIsLoginPortalOpen] = useState<boolean>(false);
   const [activeStaffProfile, setActiveStaffProfile] = useState<{
     name: string;
@@ -1391,9 +1550,61 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentRoleState(role);
   };
 
+  // Real-time Firestore listener for genuine /students records
+  useEffect(() => {
+    if (!firebaseConnected || !auth.currentUser) return;
+    let unsubStudents: (() => void) | undefined;
+    try {
+      unsubStudents = onSnapshot(
+        collection(db, 'students'),
+        (snapshot) => {
+          if (snapshot.empty) return;
+          const remoteStudents: Student[] = [];
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data() as Student;
+            if (d && d.student_id && !isLegacyDemoStudentRecord({ ...d, id: d.id || docSnap.id })) {
+              remoteStudents.push(
+                linkStudentToCentralCourseRegistry(
+                  enrichAuthoritativeStudentRecord({
+                    ...d,
+                    id: d.id || docSnap.id,
+                  }),
+                  initialDegreePrograms,
+                  initialCourses
+                )
+              );
+            }
+          });
+          if (remoteStudents.length > 0) {
+            setStudents((prev) => {
+              const byId = new Map<string, Student>();
+              prev.forEach((s) => byId.set(s.student_id, s));
+              remoteStudents.forEach((s) => byId.set(s.student_id, s));
+              return Array.from(byId.values());
+            });
+          }
+        },
+        () => {
+          // Non-blocking if current user lacks collection read permission
+        }
+      );
+    } catch {
+      // Safe fallback
+    }
+    return () => {
+      if (unsubStudents) unsubStudents();
+    };
+  }, [firebaseConnected]);
+
   const currentStudent = useMemo(() => {
-    return rawStudents.find((s) => s.id === activeStudentId || s.student_id === activeStudentId) || rawStudents[0];
-  }, [rawStudents, activeStudentId]);
+    if (!activeStudentId) {
+      return currentRole === 'student' ? undefined : rawStudents[0];
+    }
+    const matched = rawStudents.find(
+      (s) => s.id === activeStudentId || s.student_id === activeStudentId
+    );
+    return currentRole === 'student' ? matched : matched || rawStudents[0];
+  }, [rawStudents, activeStudentId, currentRole]);
 
   const loginStudentOptions = useMemo(() => {
     return rawStudents.map((s) => ({
@@ -1410,8 +1621,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const canEditOverall = ADMIN_ROLES.includes(currentRole);
   // STRICT: Only Super Admin, Principal, and Authorised Administration (college_admin) can edit official courses
   const canEditCourses = canActorEditCentralCourses(currentRole);
-  // STRICT: Only Super Admin and Principal can access Student Management & Bulk Import
-  const canManageStudentsAdmin = currentRole === 'super_admin' || currentRole === 'principal';
+  // STRICT: Super Admin, Principal, and Authorised Administration (college_admin) can access Student Management & Account Provisioning
+  const canManageStudentsAdmin =
+    currentRole === 'super_admin' || currentRole === 'principal' || currentRole === 'college_admin';
   // STRICT: Super Admin, Principal, College Admin, and Authorized College Admin Staff can access Bulk Student Data Editing
   const canBulkEditStudents =
     currentRole === 'super_admin' ||
@@ -2526,15 +2738,95 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addNotification('Access Denied', 'Only authorized Administrators can enroll new students.', 'alert');
       return rawStudents[0];
     }
+    const requestedCode = (studentData.student_id || '').trim().toUpperCase();
+    if (
+      requestedCode &&
+      !LEGACY_DEMO_STUDENT_IDS.has(requestedCode) &&
+      (rawStudents.some((s) => s.student_id.toUpperCase() === requestedCode) ||
+        rawStudentLoginAccounts.some((a) => a.student_id.toUpperCase() === requestedCode))
+    ) {
+      addNotification(
+        'Duplicate Student ID Blocked',
+        `Student ID ${requestedCode} is already assigned to an existing student. Every student must have a unique Student ID.`,
+        'alert'
+      );
+      return rawStudents[0];
+    }
     const newStudentId = 'stu-' + Date.now();
+    const safeOfficialStudentCode =
+      !requestedCode || LEGACY_DEMO_STUDENT_IDS.has(requestedCode)
+        ? generateNextOfficialStudentId(rawStudents)
+        : requestedCode;
     const newStudent: Student = enrichAuthoritativeStudentRecord({
       ...studentData,
+      student_id: safeOfficialStudentCode,
       id: newStudentId,
       owner_id: newStudentId,
       outstanding_fees: 0,
+      provisioning_status: 'active',
+      login_status: 'pending_activation',
     });
     setStudents((prev) => [newStudent, ...prev]);
     void persistEntityMutationToFirestore('students', newStudent.id, newStudent);
+
+    // Ensure an official StudentLoginAccount is provisioned in Pending Activation status until student sets password
+    const nowTimestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const provisionedAcc: StudentLoginAccount = {
+      id: 'sla-' + Date.now(),
+      student_id: newStudent.student_id,
+      student_doc_id: newStudent.id,
+      student_name: newStudent.name,
+      email: newStudent.email,
+      phone: newStudent.phone,
+      department: newStudent.department,
+      course: newStudent.course || newStudent.program,
+      semester: newStudent.semester,
+      organization_id: activeOrganizationId,
+      auth_uid: `uid-${newStudent.student_id.toLowerCase()}`,
+      role: 'student',
+      provisioning_status: 'active',
+      login_status: 'pending_activation',
+      activation_method: 'one_time_token',
+      must_change_password: true,
+      activation_sent_at: nowTimestamp,
+      failed_attempts: 0,
+      locked_until: null,
+      created_by: `${activeStaffProfile.name} (${activeStaffProfile.staffId})`,
+      created_at: nowTimestamp,
+      updated_at: nowTimestamp,
+    };
+    setStudentLoginAccounts((prev) => {
+      if (prev.some((a) => a.student_id === newStudent.student_id || a.student_doc_id === newStudent.id)) {
+        return prev;
+      }
+      return [provisionedAcc, ...prev];
+    });
+    void fetch('/api/admin/students/provision-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        actorRole: currentRole,
+        actorId: activeStaffProfile.staffId,
+        actorOrgId: activeOrganizationId,
+        targetOrganizationId: activeOrganizationId,
+        mode: 'create_only',
+        activationDelivery: 'one_time_token',
+        isBulkUpload: false,
+        rows: [
+          {
+            row_number: 1,
+            student_id: newStudent.student_id,
+            student_doc_id: newStudent.id,
+            student_name: newStudent.name,
+            email: newStudent.email,
+            phone: newStudent.phone,
+            department: newStudent.department,
+            course: newStudent.course || newStudent.program,
+            semester: newStudent.semester,
+          },
+        ],
+      }),
+    }).catch(() => {});
     logAuditAction(
       'STUDENT_ENROLLED',
       'Admissions & SIS',
@@ -2930,10 +3222,47 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'guardian_phone',
     ]);
 
-    setStudents((prev) =>
-      prev.map((s) => (s.id === studentId || s.student_id === studentId ? enrichedTargetStu : s))
+    const nextStudentsList = rawStudents.map((s) =>
+      s.id === studentId || s.student_id === studentId ? enrichedTargetStu : s
     );
-    void persistEntityMutationToFirestore('students', targetStu.id, enrichedTargetStu);
+    const syncedCentral = synchronizeCentralCoursesAndAllocations({
+      students: nextStudentsList,
+      programs,
+      courses: rawCourses,
+      classAllocations,
+      faculty: rawFaculty,
+    });
+    const finalTargetStu =
+      syncedCentral.students.find((s) => s.id === targetStu.id || s.student_id === targetStu.student_id) ||
+      enrichedTargetStu;
+
+    setPrograms(syncedCentral.programs);
+    setCourses(syncedCentral.courses);
+    setStudents(syncedCentral.students);
+    setClassAllocations(syncedCentral.classAllocations);
+
+    void persistEntityMutationToFirestore('students', targetStu.id, finalTargetStu);
+    void fetch('/api/attendance/sync-course-records', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        actorRole: currentRole,
+        actorStaffId: activeStaffProfile.staffId,
+        actorOrgId: activeOrganizationId,
+        targetOrganizationId: activeOrganizationId,
+        students: syncedCentral.students,
+        programs: syncedCentral.programs,
+        courses: syncedCentral.courses,
+        classAllocations: syncedCentral.classAllocations,
+        studentUpdates: [
+          {
+            student_doc_id: targetStu.id,
+            student_id: targetStu.student_id,
+            updates: permittedUpdates,
+          },
+        ],
+      }),
+    }).catch(() => {});
 
     if (currentRole !== 'student') {
       setStudentLoginAccounts((prev) =>
@@ -2987,7 +3316,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     address?: string;
     enrollment_status?: string;
     activation_method: 'email_reset_link' | 'one_time_token' | 'temp_credential_handoff';
-  }): Promise<{ student: Student; account: StudentLoginAccount; ephemeralToken?: string } | null> => {
+    initial_password?: string;
+  }): Promise<{ student: Student; account: StudentLoginAccount; ephemeralToken?: string; activationLink?: string } | null> => {
     if (!enforceFeatureGuard('feature.admissions.single_provision')) {
       return null;
     }
@@ -3002,6 +3332,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const cleanId = params.student_id.trim().toUpperCase();
     const cleanEmail = params.email.trim().toLowerCase();
+    const fullName = `${params.first_name.trim()} ${params.last_name.trim()}`.trim();
+    const docId = 'stu-' + Date.now();
 
     if (
       rawStudents.some((s) => s.student_id.toUpperCase() === cleanId || s.email.toLowerCase() === cleanEmail) ||
@@ -3027,29 +3359,44 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           targetOrganizationId: activeOrganizationId,
           mode: 'create_only',
           activationDelivery: params.activation_method,
-          rows: [{ row_number: 1, student_id: cleanId, email: cleanEmail }],
+          isBulkUpload: false,
+          rows: [
+            {
+              row_number: 1,
+              student_id: cleanId,
+              student_doc_id: docId,
+              student_name: fullName,
+              email: cleanEmail,
+              phone: params.phone.trim() || '+91 98100 00000',
+              department: params.department,
+              course: params.course,
+              semester: params.semester,
+              initial_password: params.initial_password,
+            },
+          ],
         }),
       });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
-        addNotification('Backend Authorization Rejected', errData.error || 'Failed backend RBAC check.', 'alert');
+        addNotification('Provisioning Rejected', errData.error || 'Failed backend student provisioning check.', 'alert');
         return null;
       }
       const result = await resp.json();
       backendItem = result.items?.[0];
     } catch {
-      // Fallback deterministic UID if offline
       backendItem = {
         auth_uid: `uid-stu-${Date.now().toString(36)}`,
         provisioning_status: 'active',
-        login_status: params.activation_method === 'email_reset_link' ? 'active' : 'pending_activation',
+        login_status: params.initial_password ? 'active' : 'pending_activation',
       };
     }
 
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const fullName = `${params.first_name.trim()} ${params.last_name.trim()}`.trim();
-    const docId = 'stu-' + Date.now();
     const authUid = backendItem?.auth_uid || `uid-stu-${Date.now().toString(36)}`;
+    const resolvedLoginStatus: StudentLoginStatus =
+      backendItem?.login_status === 'active' && Boolean(params.initial_password)
+        ? 'active'
+        : 'pending_activation';
 
     const newStudent: Student = {
       id: docId,
@@ -3094,7 +3441,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       organization_id: activeOrganizationId,
       auth_uid: authUid,
       provisioning_status: 'active',
-      login_status: params.activation_method === 'email_reset_link' ? 'active' : 'pending_activation',
+      login_status: resolvedLoginStatus,
       created_at: nowStr,
       updated_at: nowStr,
     };
@@ -3105,6 +3452,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       student_doc_id: docId,
       student_name: fullName,
       email: cleanEmail,
+      phone: params.phone.trim() || '+91 98100 00000',
       department: params.department,
       course: params.course,
       semester: params.semester,
@@ -3112,9 +3460,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       auth_uid: authUid,
       role: 'student',
       provisioning_status: 'active',
-      login_status: params.activation_method === 'email_reset_link' ? 'active' : 'pending_activation',
+      login_status: resolvedLoginStatus,
       activation_method: params.activation_method,
-      must_change_password: true,
+      must_change_password: resolvedLoginStatus !== 'active',
+      has_password_configured: resolvedLoginStatus === 'active',
       activation_sent_at: nowStr,
       failed_attempts: 0,
       locked_until: null,
@@ -3126,9 +3475,20 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const enrichedNewStudent = linkStudentToCentralCourseRegistry(
       enrichAuthoritativeStudentRecord(newStudent),
       programs,
-      rawCourses
+      rawCourses,
+      classAllocations
     );
-    setStudents((prev) => [enrichedNewStudent, ...prev]);
+    const syncedSingle = synchronizeCentralCoursesAndAllocations({
+      students: [enrichedNewStudent, ...rawStudents],
+      programs,
+      courses: rawCourses,
+      classAllocations,
+      faculty: rawFaculty,
+    });
+    setPrograms(syncedSingle.programs);
+    setCourses(syncedSingle.courses);
+    setStudents(syncedSingle.students);
+    setClassAllocations(syncedSingle.classAllocations);
     setStudentLoginAccounts((prev) => [newAccount, ...prev]);
 
     if (auth.currentUser) {
@@ -3152,11 +3512,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'STUDENT_ACCOUNT_PROVISIONED',
       'Student Management',
       cleanId,
-      `Provisioned profile & Firebase Auth account (${authUid}) for ${fullName} [${params.activation_method}].`
+      `Provisioned profile & Firebase Auth account (${authUid}) for ${fullName} [${params.activation_method} · Status: ${resolvedLoginStatus}].`
     );
     addNotification(
       'Student Profile & Login Account Provisioned',
-      `${fullName} (${cleanId}) created with Auth UID ${authUid}.`,
+      `${fullName} (${cleanId}) created with Auth UID ${authUid} (${resolvedLoginStatus === 'active' ? 'Active' : 'Pending Activation'}).`,
       'success'
     );
 
@@ -3164,6 +3524,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       student: newStudent,
       account: newAccount,
       ephemeralToken: backendItem?.ephemeral_one_time_token,
+      activationLink: backendItem?.activation_link,
     };
   };
 
@@ -3213,10 +3574,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             targetOrganizationId: activeOrganizationId,
             mode: params.mode,
             activationDelivery: params.activation_delivery,
+            isBulkUpload: true,
             rows: chunk.map((r) => ({
               row_number: r.row_number,
               student_id: r.student_id,
+              first_name: r.first_name,
+              last_name: r.last_name,
               email: r.email,
+              phone: r.phone,
+              department: r.department,
+              course: r.course,
+              semester: r.semester,
             })),
           }),
         });
@@ -3257,8 +3625,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
         .trim()
         .toLowerCase();
-      const firstName = (row.first_name || 'Student').trim();
-      const lastName = (row.last_name || '').trim();
+      const rawFirstName = (row.first_name || '').trim();
+      const rawLastName = (row.last_name || '').trim();
+      const firstName = rawFirstName || 'Student';
+      const lastName = rawLastName;
       const fullName = `${firstName} ${lastName}`.trim();
 
       if (batchSeenIds.has(cleanId) || batchSeenEmails.has(cleanEmail)) {
@@ -3295,7 +3665,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           provisioning_status: 'pending',
           details: existingStu
             ? 'Dry-run validated (existing student record detected).'
-            : 'Dry-run validated (ready for new profile + Auth provisioning).',
+            : 'Dry-run validated (ready for new profile + Auth provisioning in Pending Activation state).',
         });
         return;
       }
@@ -3303,36 +3673,44 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (existingStu) {
         if (params.mode === 'update_existing') {
           updatedCount += 1;
+          const preservedFirst = rawFirstName || existingStu.first_name || '';
+          const preservedLast = rawLastName || existingStu.last_name || '';
+          const preservedFullName =
+            rawFirstName || rawLastName
+              ? `${preservedFirst} ${preservedLast}`.trim()
+              : existingStu.name || '';
+          const nextCourseVal = (row.course || '').trim() || existingStu.course || existingStu.program;
+          const nextSemVal = (row.semester || '').trim() || existingStu.semester;
           updatedStudentMap.set(existingStu.id, {
-            name: fullName || existingStu.name,
-            first_name: firstName || existingStu.first_name,
-            last_name: lastName || existingStu.last_name,
-            phone: row.phone.trim() || existingStu.phone,
-            date_of_birth: row.date_of_birth || existingStu.date_of_birth,
-            gender: row.gender || existingStu.gender,
-            department: row.department || existingStu.department,
-            program: row.course || existingStu.program,
-            course: row.course || existingStu.course,
-            semester: row.semester || existingStu.semester,
-            year_level: row.semester || existingStu.year_level,
-            academic_year: row.academic_year || existingStu.academic_year,
-            admission_date: row.admission_date || existingStu.admission_date,
-            guardian_name: row.guardian_name || existingStu.guardian_name,
-            guardian_phone: row.guardian_phone || existingStu.guardian_phone,
-            address: row.address || existingStu.address,
-            enrollment_status: row.enrollment_status || existingStu.enrollment_status,
+            name: preservedFullName,
+            first_name: preservedFirst,
+            last_name: preservedLast,
+            phone: (row.phone || '').trim() || existingStu.phone,
+            date_of_birth: (row.date_of_birth || '').trim() || existingStu.date_of_birth,
+            gender: (row.gender || '').trim() || existingStu.gender,
+            department: (row.department || '').trim() || existingStu.department,
+            program: nextCourseVal,
+            course: nextCourseVal,
+            semester: nextSemVal,
+            year_level: nextSemVal || existingStu.year_level,
+            academic_year: (row.academic_year || '').trim() || existingStu.academic_year,
+            admission_date: (row.admission_date || '').trim() || existingStu.admission_date,
+            guardian_name: (row.guardian_name || '').trim() || existingStu.guardian_name,
+            guardian_phone: (row.guardian_phone || '').trim() || existingStu.guardian_phone,
+            address: (row.address || '').trim() || existingStu.address,
+            enrollment_status: (row.enrollment_status || '').trim() || existingStu.enrollment_status,
             updated_at: nowStr,
           });
           summaryRows.push({
             row_number: row.row_number,
             student_id: cleanId,
-            student_name: fullName,
+            student_name: preservedFullName || fullName,
             email: cleanEmail,
-            course: row.course || existingStu.program,
+            course: nextCourseVal,
             outcome: 'Updated Existing',
             auth_uid: existingStu.auth_uid || `uid-stu-${existingStu.id}`,
             provisioning_status: 'active',
-            details: 'Explicit update-existing mode: updated profile fields while preserving Auth UID & history.',
+            details: 'Explicit update-existing mode: updated non-blank profile fields while preserving existing values, Auth UID & history.',
           });
         } else {
           skippedCount += 1;
@@ -3351,7 +3729,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      // Create new Student + linked StudentLoginAccount
+      // Create new Student + linked StudentLoginAccount (Bulk uploads ALWAYS start in 'pending_activation')
       const prov = provisionedMap.get(cleanId);
       const docId = `stu-${Date.now()}-${idx}`;
       const authUid = prov?.auth_uid || `uid-stu-${Date.now().toString(36)}-${idx}`;
@@ -3402,7 +3780,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         organization_id: activeOrganizationId,
         auth_uid: authUid,
         provisioning_status: 'active',
-        login_status: params.activation_delivery === 'email_reset_link' ? 'active' : 'pending_activation',
+        login_status: 'pending_activation',
         created_at: nowStr,
         updated_at: nowStr,
       };
@@ -3413,6 +3791,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         student_doc_id: docId,
         student_name: fullName,
         email: cleanEmail,
+        phone: row.phone.trim() || '+91 98100 00000',
         department: resolvedDept,
         course: resolvedCourse,
         semester: resolvedSem,
@@ -3420,9 +3799,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auth_uid: authUid,
         role: 'student',
         provisioning_status: 'active',
-        login_status: params.activation_delivery === 'email_reset_link' ? 'active' : 'pending_activation',
+        login_status: 'pending_activation',
         activation_method: params.activation_delivery,
         must_change_password: true,
+        has_password_configured: false,
         activation_sent_at: nowStr,
         failed_attempts: 0,
         locked_until: null,
@@ -3464,18 +3844,38 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (params.mode !== 'dry_run') {
       if (createdStudents.length > 0 || updatedStudentMap.size > 0) {
-        setStudents((prev) => {
-          const updated = prev.map((s) =>
-            updatedStudentMap.has(s.id)
-              ? linkStudentToCentralCourseRegistry(
-                  enrichAuthoritativeStudentRecord({ ...s, ...updatedStudentMap.get(s.id) }),
-                  programs,
-                  rawCourses
-                )
-              : s
-          );
-          return [...createdStudents, ...updated];
+        const updatedExistingList = rawStudents.map((s) =>
+          updatedStudentMap.has(s.id)
+            ? enrichAuthoritativeStudentRecord({ ...s, ...updatedStudentMap.get(s.id) })
+            : s
+        );
+        const combinedStudents = [...createdStudents, ...updatedExistingList];
+        const syncedBatch = synchronizeCentralCoursesAndAllocations({
+          students: combinedStudents,
+          programs,
+          courses: rawCourses,
+          classAllocations,
+          faculty: rawFaculty,
         });
+        setPrograms(syncedBatch.programs);
+        setCourses(syncedBatch.courses);
+        setStudents(syncedBatch.students);
+        setClassAllocations(syncedBatch.classAllocations);
+
+        void fetch('/api/attendance/sync-course-records', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actorRole: currentRole,
+            actorStaffId: activeStaffProfile.staffId,
+            actorOrgId: activeOrganizationId,
+            targetOrganizationId: activeOrganizationId,
+            students: syncedBatch.students,
+            programs: syncedBatch.programs,
+            courses: syncedBatch.courses,
+            classAllocations: syncedBatch.classAllocations,
+          }),
+        }).catch(() => {});
       }
       if (createdAccounts.length > 0) {
         setStudentLoginAccounts((prev) => [...createdAccounts, ...prev]);
@@ -3591,19 +3991,27 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     studentId: string,
     action:
       | 'send_activation'
+      | 'reset_to_pending_activation'
       | 'trigger_password_reset'
       | 'generate_one_time_token'
       | 'toggle_suspend'
       | 'unlock_account'
       | 'retry_provisioning'
-  ): Promise<{ success: boolean; message: string; ephemeralToken?: string }> => {
+  ): Promise<{ success: boolean; message: string; ephemeralToken?: string; activationLink?: string }> => {
     if (!canManageStudentsAdmin) {
-      addNotification('Permission Denied', 'Only Super Admins and Principals can manage student login accounts.', 'alert');
+      addNotification(
+        'Permission Denied',
+        'Only Super Admin, Principal, and authorised College Administration can manage student login accounts.',
+        'alert'
+      );
       return { success: false, message: 'Permission Denied' };
     }
 
     const targetAcc = rawStudentLoginAccounts.find(
       (a) => a.student_id === studentId || a.student_doc_id === studentId
+    );
+    const targetStu = rawStudents.find(
+      (s) => s.student_id === studentId || s.id === studentId
     );
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
 
@@ -3614,11 +4022,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           actorRole: currentRole,
+          actorId: activeStaffProfile.staffId,
           actorOrgId: activeOrganizationId,
           targetOrganizationId: targetAcc?.organization_id || activeOrganizationId,
-          studentId,
-          email: targetAcc?.email,
-          action,
+          studentId: targetAcc?.student_id || targetStu?.student_id || studentId,
+          studentName: targetAcc?.student_name || targetStu?.name,
+          email: targetAcc?.email || targetStu?.email,
+          phone: targetAcc?.phone || targetStu?.phone,
+          action:
+            action === 'toggle_suspend'
+              ? targetAcc?.login_status === 'suspended'
+                ? 'reactivate_account'
+                : 'suspend_account'
+              : action,
         }),
       });
       if (resp.ok) {
@@ -3629,45 +4045,75 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     let message = 'Student login account updated.';
+    let updatedLoginStatus: StudentLoginStatus | null = null;
+
     setStudentLoginAccounts((prev) =>
       prev.map((acc) => {
         if (acc.student_id !== studentId && acc.student_doc_id !== studentId) return acc;
-        if (action === 'send_activation') {
-          message = `Activation instructions sent to ${acc.email}.`;
-          return { ...acc, activation_sent_at: nowStr, updated_at: nowStr };
+        if (action === 'send_activation' || action === 'reset_to_pending_activation') {
+          message =
+            action === 'reset_to_pending_activation'
+              ? `Reset activation status for ${acc.student_id} (${acc.email}) back to Pending Activation and generated a new Activation Code.`
+              : `Activation code & instructions prepared for ${acc.email}. Account set to Pending Activation.`;
+          updatedLoginStatus = 'pending_activation';
+          return {
+            ...acc,
+            login_status: 'pending_activation',
+            must_change_password: true,
+            has_password_configured: false,
+            activation_sent_at: nowStr,
+            failed_attempts: 0,
+            locked_until: null,
+            updated_at: nowStr,
+          };
         }
         if (action === 'trigger_password_reset') {
-          message = `Firebase password-reset link dispatched to ${acc.email}.`;
-          return { ...acc, password_reset_triggered_at: nowStr, must_change_password: true, updated_at: nowStr };
+          message = `One-Time Password Reset OTP generated for ${acc.email}.`;
+          return { ...acc, password_reset_triggered_at: nowStr, updated_at: nowStr };
         }
         if (action === 'generate_one_time_token') {
           message = `Generated cryptographic one-time activation token for ${acc.student_name}.`;
+          updatedLoginStatus = 'pending_activation';
           return {
             ...acc,
             login_status: 'pending_activation',
             activation_method: 'one_time_token',
             must_change_password: true,
+            has_password_configured: false,
             updated_at: nowStr,
           };
         }
         if (action === 'toggle_suspend') {
-          const nextStatus: StudentLoginStatus = acc.login_status === 'suspended' ? 'active' : 'suspended';
+          const nextStatus: StudentLoginStatus =
+            acc.login_status === 'suspended'
+              ? acc.has_password_configured
+                ? 'active'
+                : 'pending_activation'
+              : 'suspended';
+          updatedLoginStatus = nextStatus;
           message =
             nextStatus === 'suspended'
               ? `Account ${acc.student_id} deactivated/suspended.`
-              : `Account ${acc.student_id} reactivated.`;
+              : `Account ${acc.student_id} restored to ${nextStatus === 'active' ? 'Active' : 'Pending Activation'}.`;
           return { ...acc, login_status: nextStatus, updated_at: nowStr };
         }
         if (action === 'unlock_account') {
+          const nextStatus: StudentLoginStatus = acc.has_password_configured ? 'active' : 'pending_activation';
+          updatedLoginStatus = nextStatus;
           message = `Cleared failed attempts and unlocked account ${acc.student_id}.`;
-          return { ...acc, login_status: 'active', failed_attempts: 0, locked_until: null, updated_at: nowStr };
+          return {
+            ...acc,
+            login_status: nextStatus,
+            failed_attempts: 0,
+            locked_until: null,
+            updated_at: nowStr,
+          };
         }
         if (action === 'retry_provisioning') {
-          message = `Retried provisioning for ${acc.student_id}: Auth UID & Firestore profile linked and active.`;
+          message = `Retried provisioning for ${acc.student_id}: Auth UID & Firestore profile linked.`;
           return {
             ...acc,
             provisioning_status: 'active',
-            login_status: 'active',
             provisioning_error: undefined,
             updated_at: nowStr,
           };
@@ -3676,6 +4122,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
 
+    if (updatedLoginStatus && targetStu) {
+      const nextStuStatus = updatedLoginStatus;
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === targetStu.id || s.student_id === targetStu.student_id
+            ? { ...s, login_status: nextStuStatus, updated_at: nowStr }
+            : s
+        )
+      );
+    }
+
     logAuditAction('STUDENT_LOGIN_MANAGEMENT', 'Student Login Management', studentId, `${action}: ${message}`);
     addNotification('Student Login Account Action', message, 'success');
 
@@ -3683,7 +4140,547 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       success: true,
       message,
       ephemeralToken: backendData?.ephemeral_one_time_token,
+      activationLink: backendData?.activation_link,
     };
+  };
+
+  // Sync genuine student login accounts to the backend auth registry on mount and when modified
+  useEffect(() => {
+    if (rawStudentLoginAccounts.length === 0) return;
+    const enrichedPayload = rawStudentLoginAccounts.map((acc) => {
+      const stu = rawStudents.find((s) => s.id === acc.student_doc_id || s.student_id === acc.student_id);
+      return {
+        ...acc,
+        phone: acc.phone || stu?.phone || '+91 98100 00000',
+      };
+    });
+    void fetch('/api/auth/student/sync-directory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accounts: enrichedPayload }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.accounts)) return;
+        const backendById = new Map<string, any>();
+        for (const rec of data.accounts) {
+          if (rec?.student_id) backendById.set(String(rec.student_id).toUpperCase(), rec);
+        }
+        setStudentLoginAccounts((prev) => {
+          let changed = false;
+          const next = prev.map((acc) => {
+            const b = backendById.get(acc.student_id.toUpperCase());
+            if (!b) return acc;
+            const bHasPw = Boolean(b.has_password_configured);
+            const bStatus = (b.login_status || acc.login_status) as StudentLoginStatus;
+            if (
+              acc.has_password_configured !== bHasPw ||
+              acc.login_status !== bStatus ||
+              acc.must_change_password !== Boolean(b.must_change_password)
+            ) {
+              changed = true;
+              return {
+                ...acc,
+                has_password_configured: bHasPw,
+                login_status: bStatus,
+                must_change_password: Boolean(b.must_change_password),
+                activated_at: b.activated_at || acc.activated_at,
+                last_login_at: b.last_login_at || acc.last_login_at,
+              };
+            }
+            return acc;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {});
+  }, [rawStudentLoginAccounts.length]);
+
+  const findFallbackAccountPayload = (identifier: string) => {
+    const clean = (identifier || '').trim().toLowerCase();
+    const stu = rawStudents.find(
+      (s) =>
+        s.student_id.toLowerCase() === clean ||
+        s.email.toLowerCase() === clean ||
+        s.id.toLowerCase() === clean
+    );
+    const acc = rawStudentLoginAccounts.find(
+      (a) =>
+        a.student_id.toLowerCase() === clean ||
+        a.email.toLowerCase() === clean ||
+        (stu && (a.student_id === stu.student_id || a.student_doc_id === stu.id))
+    );
+    if (!stu && !acc) return undefined;
+    return {
+      student_id: acc?.student_id || stu!.student_id,
+      student_doc_id: acc?.student_doc_id || stu?.id,
+      student_name: acc?.student_name || stu!.name,
+      email: acc?.email || stu!.email,
+      phone: acc?.phone || stu?.phone || '+91 98100 00000',
+      department: acc?.department || stu?.department,
+      course: acc?.course || stu?.course || stu?.program,
+      semester: acc?.semester || stu?.semester,
+      organization_id: acc?.organization_id || activeOrganizationId,
+      auth_uid: acc?.auth_uid || stu?.auth_uid,
+      login_status: acc?.login_status || stu?.login_status || 'pending_activation',
+      activation_method: acc?.activation_method || 'one_time_token',
+      must_change_password: acc?.must_change_password ?? true,
+    };
+  };
+
+  const requestStudentOtpFromBackend = async (params: {
+    identifier: string;
+    contactIdentifier?: string;
+    channel: 'email' | 'sms';
+    purpose: 'activation' | 'login_otp' | 'password_reset';
+  }) => {
+    try {
+      const fallback = findFallbackAccountPayload(params.identifier);
+      const res = await fetch('/api/auth/student/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: params.identifier,
+          contactIdentifier: params.contactIdentifier,
+          channel: params.channel,
+          purpose: params.purpose,
+          studentFallbackRecord: fallback,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || 'Could not generate One-Time Token (OTP).',
+          errorCode: data.errorCode,
+          retryAfterSeconds: data.retryAfterSeconds,
+        };
+      }
+      logAuditAction(
+        'STUDENT_OTP_REQUESTED',
+        'Authentication',
+        data.studentId || params.identifier,
+        `Generated 6-digit OTP challenge for ${params.purpose} via ${params.channel}.`
+      );
+      return data;
+    } catch {
+      return {
+        success: false,
+        error: 'Authentication backend service is unreachable. Please check your connection.',
+      };
+    }
+  };
+
+  const verifyStudentOtpWithBackend = async (params: {
+    identifier: string;
+    otpOrCode: string;
+    purpose: 'activation' | 'login_otp' | 'password_reset';
+  }) => {
+    try {
+      const res = await fetch('/api/auth/student/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: params.identifier,
+          otp: params.otpOrCode,
+          purpose: params.purpose,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || 'OTP verification failed.',
+          errorCode: data.errorCode,
+          remainingAttempts: data.remainingAttempts,
+        };
+      }
+      logAuditAction(
+        'STUDENT_OTP_VERIFIED',
+        'Authentication',
+        data.studentId || params.identifier,
+        `Verified single-use OTP for ${params.purpose}.`
+      );
+      return data;
+    } catch {
+      return {
+        success: false,
+        error: 'Authentication backend service is unreachable.',
+      };
+    }
+  };
+
+  const completeStudentAccountActivationWithBackend = async (params: {
+    identifier: string;
+    contactIdentifier?: string;
+    verificationGrantToken?: string;
+    otpOrActivationCode?: string;
+    newPassword: string;
+  }) => {
+    try {
+      const fallback = findFallbackAccountPayload(params.identifier);
+      const res = await fetch('/api/auth/student/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: params.identifier,
+          contactIdentifier: params.contactIdentifier,
+          verificationGrantToken: params.verificationGrantToken,
+          otpOrActivationCode: params.otpOrActivationCode,
+          newPassword: params.newPassword,
+          studentFallbackRecord: fallback,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || 'Account activation failed.',
+          errorCode: data.errorCode,
+        };
+      }
+
+      const accRecord = data.account;
+      const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      const matchedStu = rawStudents.find(
+        (s) =>
+          s.student_id.toUpperCase() === String(accRecord?.student_id || params.identifier).toUpperCase() ||
+          s.email.toLowerCase() === String(accRecord?.email || params.identifier).toLowerCase()
+      );
+
+      // Also register/sync with Firebase Authentication when enabled
+      if (accRecord?.email && params.newPassword) {
+        try {
+          await registerOrSignInStudentFirebase(accRecord.email, params.newPassword);
+        } catch {
+          // Firebase Email/Password provider is optional if disabled in Firebase Console; backend PBKDF2 hash is authoritative
+        }
+      }
+
+      setStudentLoginAccounts((prev) =>
+        prev.map((acc) =>
+          acc.student_id.toUpperCase() === String(accRecord?.student_id || params.identifier).toUpperCase() ||
+          (matchedStu && acc.student_doc_id === matchedStu.id)
+            ? {
+                ...acc,
+                provisioning_status: 'active',
+                login_status: 'active',
+                must_change_password: false,
+                has_password_configured: true,
+                activated_at: nowStr,
+                last_login_at: nowStr,
+                failed_attempts: 0,
+                locked_until: null,
+                updated_at: nowStr,
+              }
+            : acc
+        )
+      );
+
+      if (matchedStu) {
+        const updatedStu: Student = {
+          ...matchedStu,
+          provisioning_status: 'active',
+          login_status: 'active',
+          updated_at: nowStr,
+        };
+        setStudents((prev) => prev.map((s) => (s.id === matchedStu.id ? updatedStu : s)));
+        void persistEntityMutationToFirestore('students', matchedStu.id, {
+          provisioning_status: 'active',
+          login_status: 'active',
+          updated_at: nowStr,
+        });
+      }
+
+      logAuditAction(
+        'STUDENT_ACCOUNT_ACTIVATED',
+        'Authentication',
+        accRecord?.student_id || params.identifier,
+        `Student account ${accRecord?.student_id} activated via verified OTP/token and personal password set.`
+      );
+
+      if (matchedStu) {
+        setCurrentRoleState('student');
+        saveToStorage('currentRole', 'student');
+        setActiveStudentId(matchedStu.id);
+        saveToStorage('activeStudentId', matchedStu.id);
+        setActiveWorkspace('desk');
+        setActiveDocType(null);
+        setActiveDocId(null);
+        setIsAuthenticated(true);
+        saveToStorage('isAuthenticated', true);
+        setIsLoginPortalOpen(false);
+        addNotification(
+          'Student Account Activated & Signed In',
+          `Welcome ${matchedStu.name} (${matchedStu.student_id}). Your account status is now Active.`,
+          'success'
+        );
+      }
+
+      return {
+        success: true,
+        student: matchedStu,
+      };
+    } catch {
+      return {
+        success: false,
+        error: 'Failed to communicate with the account activation server.',
+      };
+    }
+  };
+
+  const authenticateStudentWithBackend = async (params: {
+    identifier: string;
+    password?: string;
+    otpGrantToken?: string;
+    otpCode?: string;
+  }) => {
+    try {
+      const fallback = findFallbackAccountPayload(params.identifier);
+      const res = await fetch('/api/auth/student-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: params.identifier,
+          password: params.password,
+          otpGrantToken: params.otpGrantToken,
+          otpCode: params.otpCode,
+          studentFallbackRecord: fallback,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.authenticated) {
+        if (data.errorCode === 'ACCOUNT_LOCKED') {
+          setStudentLoginAccounts((prev) =>
+            prev.map((acc) =>
+              acc.student_id.toUpperCase() === params.identifier.trim().toUpperCase() ||
+              acc.email.toLowerCase() === params.identifier.trim().toLowerCase()
+                ? { ...acc, login_status: 'locked', failed_attempts: 5 }
+                : acc
+            )
+          );
+        }
+        return {
+          success: false,
+          error: data.error || 'Authentication failed.',
+          errorCode: data.errorCode,
+          remainingAttempts: data.remainingAttempts,
+          retryAfterSeconds: data.retryAfterSeconds,
+        };
+      }
+
+      const accRecord = data.account;
+      const matchedStu = rawStudents.find(
+        (s) =>
+          s.student_id.toUpperCase() === String(accRecord?.student_id || params.identifier).toUpperCase() ||
+          s.email.toLowerCase() === String(accRecord?.email || params.identifier).toLowerCase()
+      );
+
+      if (!matchedStu) {
+        return {
+          success: false,
+          error: 'Student record not found in university directory.',
+          errorCode: 'INVALID_STUDENT_ID',
+        };
+      }
+
+      if (accRecord?.email && params.password) {
+        try {
+          await signInWithFirebaseEmail(accRecord.email, params.password);
+        } catch {
+          // Backend PBKDF2 authentication succeeded; Firebase email/password sync is best-effort
+        }
+      }
+
+      const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      setStudentLoginAccounts((prev) =>
+        prev.map((acc) =>
+          acc.student_id === matchedStu.student_id || acc.student_doc_id === matchedStu.id
+            ? {
+                ...acc,
+                login_status: 'active',
+                must_change_password: false,
+                has_password_configured: true,
+                failed_attempts: 0,
+                locked_until: null,
+                last_login_at: nowStr,
+                updated_at: nowStr,
+              }
+            : acc
+        )
+      );
+
+      setCurrentRoleState('student');
+      saveToStorage('currentRole', 'student');
+      setActiveStudentId(matchedStu.id);
+      saveToStorage('activeStudentId', matchedStu.id);
+      setActiveWorkspace('desk');
+      setActiveDocType(null);
+      setActiveDocId(null);
+      setIsAuthenticated(true);
+      saveToStorage('isAuthenticated', true);
+      setIsLoginPortalOpen(false);
+
+      logAuditAction(
+        'STUDENT_SESSION_LOGIN',
+        'Authentication',
+        matchedStu.student_id,
+        `Student ${matchedStu.name} (${matchedStu.student_id}) authenticated via ${params.otpGrantToken || params.otpCode ? 'Single-Use OTP' : 'Student ID & Password'}.`
+      );
+      addNotification(
+        'Student Portal Authenticated',
+        `Signed in as ${matchedStu.name} (${matchedStu.student_id}). Personal student dashboard & modules active.`,
+        'success'
+      );
+
+      return {
+        success: true,
+        student: matchedStu,
+      };
+    } catch {
+      return {
+        success: false,
+        error: 'Authentication server is unreachable.',
+      };
+    }
+  };
+
+  const resetStudentPasswordWithBackend = async (params: {
+    identifier: string;
+    contactIdentifier?: string;
+    verificationGrantToken?: string;
+    otpCode?: string;
+    newPassword: string;
+  }) => {
+    try {
+      const res = await fetch('/api/auth/student/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || 'Password reset failed.',
+          errorCode: data.errorCode,
+        };
+      }
+
+      const accRecord = data.account;
+      const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      if (accRecord?.email) {
+        try {
+          await sendFirebasePasswordReset(accRecord.email);
+        } catch {
+          // Best-effort Firebase reset dispatch alongside authoritative backend PBKDF2 password update
+        }
+      }
+
+      setStudentLoginAccounts((prev) =>
+        prev.map((acc) =>
+          acc.student_id.toUpperCase() === String(accRecord?.student_id || params.identifier).toUpperCase()
+            ? {
+                ...acc,
+                login_status: 'active',
+                must_change_password: false,
+                has_password_configured: true,
+                failed_attempts: 0,
+                locked_until: null,
+                password_reset_triggered_at: nowStr,
+                updated_at: nowStr,
+              }
+            : acc
+        )
+      );
+
+      logAuditAction(
+        'STUDENT_PASSWORD_RESET',
+        'Authentication',
+        accRecord?.student_id || params.identifier,
+        `Student ${accRecord?.student_id || params.identifier} completed OTP-verified password reset.`
+      );
+      addNotification(
+        'Student Password Reset Complete',
+        `Password for ${accRecord?.student_id || params.identifier} has been securely updated. You may now sign in.`,
+        'success'
+      );
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'Password reset service is unreachable.',
+      };
+    }
+  };
+
+  const changeOwnStudentPassword = async (params: {
+    currentPassword: string;
+    newPassword: string;
+  }) => {
+    if (currentRole !== 'student' || !currentStudent) {
+      return {
+        success: false,
+        error: 'You must be signed in as an active student to change your password.',
+      };
+    }
+    try {
+      const res = await fetch('/api/auth/student/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          studentId: currentStudent.student_id,
+          currentPassword: params.currentPassword,
+          newPassword: params.newPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || 'Could not update password.',
+        };
+      }
+
+      try {
+        await updateCurrentStudentFirebasePassword(params.newPassword);
+      } catch {
+        // Best-effort Firebase password sync
+      }
+
+      const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      setStudentLoginAccounts((prev) =>
+        prev.map((acc) =>
+          acc.student_id === currentStudent.student_id || acc.student_doc_id === currentStudent.id
+            ? {
+                ...acc,
+                must_change_password: false,
+                has_password_configured: true,
+                password_reset_triggered_at: nowStr,
+                updated_at: nowStr,
+              }
+            : acc
+        )
+      );
+
+      logAuditAction(
+        'STUDENT_SELF_PASSWORD_CHANGED',
+        'Authentication',
+        currentStudent.student_id,
+        `Student ${currentStudent.name} (${currentStudent.student_id}) changed their account password.`
+      );
+      addNotification(
+        'Password Updated Successfully',
+        'Your student account password has been securely updated.',
+        'success'
+      );
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'Password update service is unreachable.',
+      };
+    }
   };
 
   const activateStudentAccountFirstLogin = (identifier: string): boolean => {
@@ -3705,6 +4702,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               provisioning_status: 'active',
               login_status: 'active',
               must_change_password: false,
+              has_password_configured: true,
+              activated_at: nowStr,
               failed_attempts: 0,
               locked_until: null,
               last_login_at: nowStr,
@@ -3827,70 +4826,85 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const jobRecords: BulkStudentStudentChangeRecord[] = [];
     const updatedAccountsSync = new Map<string, Partial<StudentLoginAccount>>();
 
-    // Apply field-level updates to existing students
+    // Apply field-level updates to existing students with strict blank-field protection
     if (updateByDocId.size > 0) {
-      setStudents((prev) =>
-        prev.map((stu) => {
-          const diffs = updateByDocId.get(stu.id);
-          if (!diffs || diffs.length === 0) return stu;
+      const updatedExistingStudents = rawStudents.map((stu) => {
+        const diffs = updateByDocId.get(stu.id);
+        if (!diffs || diffs.length === 0) return stu;
 
-          const nextStu: any = { ...stu, updated_at: nowStr };
-          diffs.forEach((d) => {
-            const fieldKey = d.field;
-            // Never allow direct mutation of protected auth fields in bulk edit
-            if (['auth_uid', 'role', 'organization_id', 'login_status', 'provisioning_status'].includes(fieldKey)) {
-              return;
-            }
-            if (d.is_cleared || d.new_value === '') {
-              nextStu[fieldKey] = '';
-            } else if (fieldKey === 'gpa' || fieldKey === 'attendance_rate' || fieldKey === 'outstanding_fees' || fieldKey === 'credits_completed') {
-              const numVal = Number(d.new_value);
-              if (!isNaN(numVal)) nextStu[fieldKey] = numVal;
-            } else {
-              nextStu[fieldKey] = d.new_value;
-            }
-          });
+        const nextStu: any = { ...stu, updated_at: nowStr };
+        diffs.forEach((d) => {
+          const fieldKey = d.field;
+          // Never allow direct mutation of protected auth fields in bulk edit
+          if (['auth_uid', 'role', 'organization_id', 'login_status', 'provisioning_status'].includes(fieldKey)) {
+            return;
+          }
+          if (d.is_cleared) {
+            nextStu[fieldKey] = '';
+          } else if (String(d.new_value ?? '').trim() === '') {
+            // Blank-field protection: do not overwrite existing student information when an upload cell is blank
+            return;
+          } else if (fieldKey === 'gpa' || fieldKey === 'attendance_rate' || fieldKey === 'outstanding_fees' || fieldKey === 'credits_completed') {
+            const numVal = Number(d.new_value);
+            if (!isNaN(numVal)) nextStu[fieldKey] = numVal;
+          } else {
+            nextStu[fieldKey] = d.new_value;
+          }
+        });
 
-          // Synchronize derived fields
-          if (diffs.some((d) => d.field === 'first_name' || d.field === 'last_name')) {
-            const fn = nextStu.first_name ?? (stu.name.split(' ')[0] || '');
-            const ln = nextStu.last_name ?? stu.name.split(' ').slice(1).join(' ');
-            nextStu.name = `${fn} ${ln}`.trim() || stu.name;
+        // Synchronize derived fields
+        if (diffs.some((d) => d.field === 'first_name' || d.field === 'last_name')) {
+          const fn = nextStu.first_name ?? (stu.name.split(' ')[0] || '');
+          const ln = nextStu.last_name ?? stu.name.split(' ').slice(1).join(' ');
+          nextStu.name = `${fn} ${ln}`.trim() || stu.name;
+          nextStu.student_name = nextStu.name;
+        }
+        if (diffs.some((d) => d.field === 'course')) {
+          nextStu.program = nextStu.course || stu.program;
+        }
+        if (diffs.some((d) => d.field === 'program')) {
+          nextStu.course = nextStu.program || stu.course;
+        }
+        if (diffs.some((d) => d.field === 'semester')) {
+          nextStu.year_level = nextStu.semester;
+        }
+        if (diffs.some((d) => d.field === 'enrollment_status')) {
+          if (['Enrolled', 'Graduated', 'Probation', 'On Leave'].includes(nextStu.enrollment_status)) {
+            nextStu.status = nextStu.enrollment_status;
           }
-          if (diffs.some((d) => d.field === 'course')) {
-            nextStu.program = nextStu.course || stu.program;
-          }
-          if (diffs.some((d) => d.field === 'program')) {
-            nextStu.course = nextStu.program || stu.course;
-          }
-          if (diffs.some((d) => d.field === 'semester')) {
-            nextStu.year_level = nextStu.semester;
-          }
-          if (diffs.some((d) => d.field === 'enrollment_status')) {
-            if (['Enrolled', 'Graduated', 'Probation', 'On Leave'].includes(nextStu.enrollment_status)) {
-              nextStu.status = nextStu.enrollment_status;
-            }
-          }
-          if (diffs.some((d) => d.field === 'guardian_name' || d.field === 'guardian_phone')) {
-            nextStu.emergency_contact = {
-              name: nextStu.guardian_name || stu.emergency_contact?.name || 'Parent / Guardian',
-              relation: stu.emergency_contact?.relation || 'Guardian',
-              phone: nextStu.guardian_phone || stu.emergency_contact?.phone || '',
-            };
-          }
+        }
+        if (diffs.some((d) => d.field === 'guardian_name' || d.field === 'guardian_phone')) {
+          nextStu.emergency_contact = {
+            name: nextStu.guardian_name || stu.emergency_contact?.name || 'Parent / Guardian',
+            relation: stu.emergency_contact?.relation || 'Guardian',
+            phone: nextStu.guardian_phone || stu.emergency_contact?.phone || '',
+          };
+        }
 
-          updatedAccountsSync.set(stu.id, {
-            student_name: nextStu.name,
-            email: nextStu.email,
-            department: nextStu.department,
-            course: nextStu.course || nextStu.program,
-            semester: nextStu.semester,
-            updated_at: nowStr,
-          });
+        updatedAccountsSync.set(stu.id, {
+          student_name: nextStu.name,
+          email: nextStu.email,
+          department: nextStu.department,
+          course: nextStu.course || nextStu.program,
+          semester: nextStu.semester,
+          updated_at: nowStr,
+        });
 
-          return nextStu as Student;
-        })
-      );
+        return enrichAuthoritativeStudentRecord(nextStu as Student);
+      });
+
+      const syncedBulkEdit = synchronizeCentralCoursesAndAllocations({
+        students: updatedExistingStudents,
+        programs,
+        courses: rawCourses,
+        classAllocations,
+        faculty: rawFaculty,
+      });
+
+      setPrograms(syncedBulkEdit.programs);
+      setCourses(syncedBulkEdit.courses);
+      setStudents(syncedBulkEdit.students);
+      setClassAllocations(syncedBulkEdit.classAllocations);
 
       // Sync linked StudentLoginAccount records
       if (updatedAccountsSync.size > 0) {
@@ -4679,7 +5693,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subject_code: resolvedSubjectCode,
         allocation_id: matchedAlloc?.id || recordData.allocation_id,
         session_id: resolvedSessionId,
+        program_id: matchedAlloc?.program_id || targetStu?.program_id,
         program: resolvedProgram || targetStu?.program,
+        department: matchedAlloc?.department || targetStu?.department,
         academic_year: resolvedAcademicYear,
         year_of_study: resolvedYearOfStudy || targetStu?.year_of_study,
         semester: resolvedSemester || targetStu?.semester,
@@ -4799,7 +5815,9 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subject_code: matchedAlloc?.course_code,
         allocation_id: matchedAlloc?.id,
         session_id: resolvedSessionId,
+        program_id: matchedAlloc?.program_id || stu.program_id,
         program: matchedAlloc?.program || stu.program,
+        department: matchedAlloc?.department || stu.department,
         academic_year: matchedAlloc?.academic_year || stu.academic_year || '2026-2027',
         year_of_study: matchedAlloc?.year_of_study || stu.year_of_study,
         semester: matchedAlloc?.semester || stu.semester,
@@ -7106,11 +8124,65 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPrincipalCirculars((prev) => prev.filter((c) => c.id !== circularId));
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (portalContext?: 'student' | 'staff' | 'parent') => {
     try {
       const user = await signInWithGooglePopup();
       if (user) {
-        const isSuperAdmin = user.email === 'Samarthjais07@gmail.com';
+        const cleanEmail = (user.email || '').trim().toLowerCase();
+        const isSuperAdmin = cleanEmail === 'samarthjais07@gmail.com';
+
+        if (portalContext === 'student') {
+          const matchedStu = rawStudents.find(
+            (s) =>
+              s.email.trim().toLowerCase() === cleanEmail ||
+              s.owner_id === user.uid ||
+              s.id === user.uid
+          );
+          const matchedAcc = rawStudentLoginAccounts.find(
+            (a) =>
+              a.email.trim().toLowerCase() === cleanEmail ||
+              a.auth_uid === user.uid
+          );
+          const resolvedStu =
+            matchedStu ||
+            (matchedAcc
+              ? rawStudents.find(
+                  (s) => s.student_id === matchedAcc.student_id || s.id === matchedAcc.student_doc_id
+                )
+              : undefined);
+
+          if (!resolvedStu) {
+            addNotification(
+              'Official Student Credentials Required',
+              `Firebase account (${user.email}) is not linked to an officially enrolled student record. Please sign in with your university-issued Student ID or contact the Registrar.`,
+              'alert'
+            );
+            return;
+          }
+          if (matchedAcc?.login_status === 'suspended' || resolvedStu.login_status === 'suspended') {
+            addNotification(
+              'Student Account Suspended',
+              `Student account ${resolvedStu.student_id} is currently suspended by the University Administration.`,
+              'alert'
+            );
+            return;
+          }
+          if (
+            matchedAcc?.login_status === 'pending_activation' ||
+            resolvedStu.login_status === 'pending_activation' ||
+            matchedAcc?.must_change_password
+          ) {
+            addNotification(
+              'Account Activation Required',
+              `Student account ${resolvedStu.student_id} is Pending Activation. Please complete OTP Account Activation and set your password before signing in.`,
+              'warning'
+            );
+            return;
+          }
+          loginAsStudent(resolvedStu.id);
+          return;
+        }
+
         if (isSuperAdmin) {
           loginAsStaff(
             'super_admin',
@@ -7120,9 +8192,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'University Governance & Cloud Security'
           );
         } else {
-          setIsAuthenticated(true);
-          saveToStorage('isAuthenticated', true);
-          addNotification('Google Auth Connected', `Signed in with Google (${user.email}).`, 'success');
+          // Check if the Google user matches an officially provisioned student record
+          const matchedStu = rawStudents.find(
+            (s) => s.email.trim().toLowerCase() === cleanEmail || s.owner_id === user.uid
+          );
+          if (matchedStu) {
+            loginAsStudent(matchedStu.id);
+          } else {
+            setIsAuthenticated(true);
+            saveToStorage('isAuthenticated', true);
+            addNotification('Google Auth Connected', `Signed in with Google (${user.email}).`, 'success');
+          }
         }
       }
     } catch (err: any) {
@@ -7157,40 +8237,97 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const loginAsStudent = (studentId: string) => {
-    const stu = rawStudents.find((s) => s.id === studentId || s.student_id === studentId) || rawStudents[0];
+    const cleanId = (studentId || '').trim();
+    if (!cleanId || LEGACY_DEMO_STUDENT_IDS.has(cleanId)) {
+      addNotification(
+        'Student Authentication Required',
+        'Demo student accounts have been removed. Please log in using officially created student credentials.',
+        'alert'
+      );
+      return;
+    }
+    const stu = rawStudents.find(
+      (s) =>
+        s.id === cleanId ||
+        s.student_id.toLowerCase() === cleanId.toLowerCase() ||
+        s.email.toLowerCase() === cleanId.toLowerCase()
+    );
+    if (!stu) {
+      addNotification(
+        'Student Record Not Found',
+        'No officially enrolled student record matches the provided credentials.',
+        'alert'
+      );
+      return;
+    }
+
+    const linkedAcc = rawStudentLoginAccounts.find(
+      (a) => a.student_id.toUpperCase() === stu.student_id.toUpperCase() || a.student_doc_id === stu.id
+    );
+    const effectiveStatus = linkedAcc?.login_status || stu.login_status || 'active';
+
+    if (effectiveStatus === 'suspended') {
+      addNotification(
+        'Student Account Suspended',
+        `Access Denied: Student account ${stu.student_id} is suspended by University Administration.`,
+        'alert'
+      );
+      return;
+    }
+    if (effectiveStatus === 'locked') {
+      addNotification(
+        'Student Account Temporarily Locked',
+        `Access Denied: Student account ${stu.student_id} is locked due to failed login attempts. Please reset your password or contact Administration.`,
+        'alert'
+      );
+      return;
+    }
+    if (effectiveStatus === 'pending_activation' || linkedAcc?.must_change_password) {
+      addNotification(
+        'Account Pending Activation',
+        `Inactive Account Blocked: Student ${stu.student_id} must complete First-Time Account Activation (OTP verification & password setup) before accessing the ERP.`,
+        'warning'
+      );
+      return;
+    }
+
     setCurrentRoleState('student');
     saveToStorage('currentRole', 'student');
-    if (stu) {
-      setActiveStudentId(stu.id);
-      saveToStorage('activeStudentId', stu.id);
-    }
+    setActiveStudentId(stu.id);
+    saveToStorage('activeStudentId', stu.id);
     setActiveWorkspace('desk');
     setActiveDocType(null);
     setActiveDocId(null);
     setIsAuthenticated(true);
     saveToStorage('isAuthenticated', true);
     setIsLoginPortalOpen(false);
-    logAuditAction('STUDENT_SESSION_LOGIN', 'Authentication', stu?.student_id || studentId, `Student ${stu?.name} signed in.`);
+    logAuditAction('STUDENT_SESSION_LOGIN', 'Authentication', stu.student_id, `Student ${stu.name} signed in.`);
     addNotification(
       'Student Portal Authenticated',
-      `Signed in as ${stu?.name} (${stu?.student_id}). Personal student records & modules active.`,
+      `Signed in as ${stu.name} (${stu.student_id}). Personal student records & modules active.`,
       'info'
     );
   };
 
   const loginAsParent = (wardStudentId: string, parentName?: string) => {
     const stu = rawStudents.find((s) => s.id === wardStudentId || s.student_id === wardStudentId) || rawStudents[0];
+    if (!stu) {
+      addNotification(
+        'No Linked Ward Found',
+        'Please enroll or import official student records before opening the Parent Portal.',
+        'warning'
+      );
+      return;
+    }
     setCurrentRoleState('parent');
     saveToStorage('currentRole', 'parent');
-    if (stu) {
-      setActiveStudentId(stu.id);
-      saveToStorage('activeStudentId', stu.id);
-    }
-    const resolvedParentName = parentName || stu?.emergency_contact?.name || `Parent of ${stu?.name}`;
+    setActiveStudentId(stu.id);
+    saveToStorage('activeStudentId', stu.id);
+    const resolvedParentName = parentName || stu.emergency_contact?.name || `Parent of ${stu.name}`;
     const profile = {
       name: resolvedParentName,
-      staffId: `PAR-${stu?.student_id || '01'}`,
-      designation: `Parent / Guardian of ${stu?.name}`,
+      staffId: `PAR-${stu.student_id || '01'}`,
+      designation: `Parent / Guardian of ${stu.name}`,
       department: 'Parent & Guardian Portal',
     };
     setActiveStaffProfile(profile);
@@ -7210,6 +8347,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    if (currentRole === 'student' && currentStudent) {
+      logAuditAction('STUDENT_SESSION_LOGOUT', 'Authentication', currentStudent.student_id, `Student ${currentStudent.name} (${currentStudent.student_id}) signed out.`);
+      void fetch('/api/auth/student/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentId: currentStudent.student_id }),
+      }).catch(() => {});
+    }
     signOutFirebase();
     setIsAuthenticated(false);
     saveToStorage('isAuthenticated', false);
@@ -7272,12 +8417,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const auditorAllowed: ERPWorkspace[] = ['governance', 'desk', 'accounting', 'fees', 'academics', 'notifications'];
       if (!auditorAllowed.includes(activeWorkspace)) {
         setActiveWorkspace('governance');
-      }
-    } else if (currentRole === 'college_admin') {
-      // College Admin does not have access to Super Admin / Principal exclusive student_management bulk import,
-      // but DOES have access to bulk_student_edit and notifications
-      if (activeWorkspace === 'student_management') {
-        setActiveWorkspace('bulk_student_edit');
       }
     }
   }, [currentRole, activeWorkspace, canBulkEditStudents]);
@@ -7478,9 +8617,20 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resetAllData = () => {
     const preserveSuperAdmin = currentRole === 'super_admin';
+    // Preserve genuine student accounts, student records, and uploaded import jobs
+    const preservedStudents = rawStudents.filter(
+      (s) => !LEGACY_DEMO_STUDENT_IDS.has(s.id) && !LEGACY_DEMO_STUDENT_IDS.has(s.student_id)
+    );
+    const preservedLoginAccounts = rawStudentLoginAccounts.filter(
+      (acc) =>
+        !LEGACY_DEMO_STUDENT_ACCOUNT_IDS.has(acc.id) &&
+        !LEGACY_DEMO_STUDENT_ACCOUNT_IDS.has(acc.student_id) &&
+        !LEGACY_DEMO_STUDENT_IDS.has(acc.student_doc_id)
+    );
+    const preservedImportJobs = rawStudentImportJobs;
     localStorage.clear();
     setUniversity(initialUniversity);
-    setStudents(initialStudents.map((s) => enrichAuthoritativeStudentRecord(s, initialCourses)));
+    setStudents(preservedStudents);
     setCourses(initialCourses);
     setPrograms(initialDegreePrograms);
     setApplicants(initialApplicants);
@@ -7504,8 +8654,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLeaveRequests(initialLeaveRequests);
     setPayrollRecords(initialPayrollRecords);
     setAuditLogs(initialAuditLogs);
-    setStudentLoginAccounts(initialStudentLoginAccounts);
-    setStudentImportJobs(initialStudentImportJobs);
+    setStudentLoginAccounts(preservedLoginAccounts);
+    setStudentImportJobs(preservedImportJobs);
     setStudentAssignments(initialStudentAssignments);
     setNotificationTemplates(initialNotificationTemplates);
     setNotificationCampaigns(initialNotificationCampaigns);
@@ -7537,8 +8687,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setReadAlertIds([]);
     setDismissedAlertIds([]);
     setCurrentRoleState(preserveSuperAdmin ? 'super_admin' : 'principal');
-    setActiveStudentId('stu-3');
-    addNotification('University Reset', 'All campus data restored to Shivaji College fixtures.', 'info');
+    setActiveStudentId(preservedStudents[0]?.id || '');
+    addNotification('University Reset', 'Institutional fixtures reset while preserving genuine student records.', 'info');
   };
 
       return (
@@ -7648,6 +8798,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             retryFailedImportProvisioning,
             manageStudentLoginAccount,
             activateStudentAccountFirstLogin,
+            authenticateStudentWithBackend,
+            requestStudentOtpFromBackend,
+            verifyStudentOtpWithBackend,
+            completeStudentAccountActivationWithBackend,
+            resetStudentPasswordWithBackend,
+            changeOwnStudentPassword,
             submitStudentAssignment,
             executeBulkStudentEdit,
             rollbackBulkStudentEditJob,

@@ -14,9 +14,11 @@ import {
   CourseRecordStatus,
   DegreeProgram,
   ExamGrade,
+  FacultyMember,
   FeeInvoice,
   Student,
   StudentApplicant,
+  StudentSubjectEnrolment,
   UserRole,
 } from '../types/erp';
 import { computeRecordFieldDiffs } from '../utils/auditLogger';
@@ -200,70 +202,230 @@ export function resolveCentralCourseOrProgram(params: {
   return { matched: false };
 }
 
+export function buildDeterministicCourseSlug(value: string): string {
+  return String(value || 'general')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36) || 'general';
+}
+
+export function buildDeterministicCourseCode(name: string): string {
+  const clean = String(name || 'CRS').trim();
+  if (/^[A-Z]{2,5}-\d{2,4}$/i.test(clean)) {
+    return clean.toUpperCase();
+  }
+  const stopWords = new Set(['in', 'of', 'and', 'the', 'for', 'with', 'studies', 'programme', 'program', 'course']);
+  const tokens = clean
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length > 0 && !stopWords.has(t.toLowerCase()));
+  if (tokens.length === 1) {
+    return `CRS-${tokens[0].slice(0, 4).toUpperCase()}`;
+  }
+  const letters = tokens
+    .slice(0, 3)
+    .map((t) => t.slice(0, 2).toUpperCase())
+    .join('');
+  return `${letters || 'CRS'}-101`;
+}
+
 /**
  * Links a Student record to its authoritative central `program_id` and `course_id`
  * so all downstream modules reference immutable IDs instead of fragile name strings.
+ * When a student's `course` or `program` is changed to a new course, updates `program_id`,
+ * `course_id`, `enrolled_course_ids`, and `enrolled_subjects` to reflect the new course.
  */
 export function linkStudentToCentralCourseRegistry(
   student: Student,
   programs: DegreeProgram[],
-  courses: Course[]
+  courses: Course[],
+  classAllocations?: ClassAllocation[]
 ): Student {
   let updated: Student = { ...student };
+  const previousProgramId = updated.program_id;
+  const candidateCourseText = String(updated.course || updated.program || '').trim();
 
-  // 1. Resolve or synchronize degree programme (program_id)
-  if (updated.program_id) {
-    const byId = (programs || []).find((p) => p.id === updated.program_id);
-    if (byId) {
-      updated = {
-        ...updated,
-        program_id: byId.id,
-        program: byId.name,
-        course: byId.name,
-        department: byId.department || updated.department,
-      };
-    }
+  // Check if the explicit course/program text differs from the currently stored program_id
+  const currentProgById = updated.program_id
+    ? (programs || []).find((p) => p.id === updated.program_id)
+    : undefined;
+
+  const textMatchesCurrentProgId =
+    currentProgById &&
+    (!candidateCourseText ||
+      currentProgById.name.toLowerCase() === candidateCourseText.toLowerCase() ||
+      currentProgById.code.toLowerCase() === candidateCourseText.toLowerCase() ||
+      currentProgById.id.toLowerCase() === candidateCourseText.toLowerCase());
+
+  if (currentProgById && textMatchesCurrentProgId) {
+    updated = {
+      ...updated,
+      program_id: currentProgById.id,
+      program: currentProgById.name,
+      course: currentProgById.name,
+      department: currentProgById.department || updated.department,
+    };
   } else {
+    // Resolve from the updated course/program text first, or fall back to program_id / course_id
     const progResolved = resolveCentralCourseOrProgram({
-      identifier: updated.program || updated.course || updated.course_id || '',
+      identifier: candidateCourseText || updated.program_id || updated.course_id || '',
       programs,
-      courses: [],
+      courses,
     });
+
     if (progResolved.matched && progResolved.entityType === 'program' && progResolved.program) {
       updated = {
         ...updated,
         program_id: progResolved.program.id,
-        course_id: updated.course_id || progResolved.program.id,
-        program: updated.program || progResolved.program.name,
-        course: updated.course || updated.program || progResolved.program.name,
-        department: updated.department || progResolved.program.department,
+        program: progResolved.program.name,
+        course: progResolved.program.name,
+        department: progResolved.program.department || updated.department,
+      };
+    } else if (progResolved.matched && progResolved.entityType === 'course' && progResolved.course) {
+      const matchedCourse = progResolved.course;
+      const parentProg = matchedCourse.program_id
+        ? (programs || []).find((p) => p.id === matchedCourse.program_id)
+        : (programs || []).find(
+            (p) =>
+              p.name.toLowerCase() === (matchedCourse.program || '').toLowerCase() ||
+              p.department.toLowerCase() === matchedCourse.department.toLowerCase()
+          );
+      updated = {
+        ...updated,
+        program_id: parentProg?.id || matchedCourse.program_id || `prog-${buildDeterministicCourseSlug(matchedCourse.course_name)}`,
+        course_id: matchedCourse.id,
+        program: parentProg?.name || matchedCourse.course_name,
+        course: parentProg?.name || matchedCourse.course_name,
+        department: matchedCourse.department || updated.department,
+      };
+    } else if (candidateCourseText) {
+      // Custom or newly uploaded course not yet in programs array: assign deterministic permanent program_id
+      const slug = buildDeterministicCourseSlug(candidateCourseText);
+      updated = {
+        ...updated,
+        program_id: `prog-${slug}`,
+        course_id: `crs-${slug}`,
+        program: candidateCourseText,
+        course: candidateCourseText,
       };
     }
   }
 
-  // 2. Resolve or synchronize subject course (course_id) if not already matched as a program
-  const resolved = resolveCentralCourseOrProgram({
-    identifier: updated.course_id || updated.program_id || updated.program || updated.course || '',
-    programs,
-    courses,
-  });
-
-  if (resolved.matched && resolved.entityType === 'program' && resolved.program && !updated.program_id) {
-    updated = {
-      ...updated,
-      program_id: resolved.program.id,
-      course_id: updated.course_id || resolved.program.id,
-      program: updated.program || resolved.program.name,
-      course: updated.course || updated.program || resolved.program.name,
-    };
-  } else if (resolved.matched && resolved.entityType === 'course' && resolved.course) {
-    const enrolledIds = Array.from(
-      new Set([...(updated.enrolled_course_ids || []), resolved.course.id])
+  // Synchronize subject course enrolments whenever the student's course/program changed or is linked
+  const programChanged =
+    Boolean(previousProgramId && updated.program_id && previousProgramId !== updated.program_id) ||
+    Boolean(
+      candidateCourseText &&
+        currentProgById &&
+        !textMatchesCurrentProgId
     );
+
+  const targetProgramNameLower = String(updated.program || updated.course || '').trim().toLowerCase();
+  const targetProgramId = updated.program_id;
+  const targetDeptLower = String(updated.department || '').trim().toLowerCase();
+
+  // Find matching subjects from active classAllocations and central courses for this student's course
+  const matchingAllocations = (classAllocations || []).filter(
+    (a) =>
+      a.active !== false &&
+      ((targetProgramId && a.program_id && a.program_id === targetProgramId) ||
+        a.program.trim().toLowerCase() === targetProgramNameLower)
+  );
+
+  const matchingCourses = (courses || []).filter(
+    (c) =>
+      (targetProgramId && c.program_id && c.program_id === targetProgramId) ||
+      (c.program && c.program.trim().toLowerCase() === targetProgramNameLower) ||
+      c.course_name.trim().toLowerCase() === targetProgramNameLower ||
+      matchingAllocations.some((a) => a.course_id === c.id || a.course_code === c.course_code)
+  );
+
+  // If no direct program-level course matched, fall back to department courses
+  const effectiveCourses =
+    matchingCourses.length > 0
+      ? matchingCourses
+      : (courses || []).filter((c) => c.department.trim().toLowerCase() === targetDeptLower);
+
+  if (programChanged || !Array.isArray(updated.enrolled_subjects) || updated.enrolled_subjects.length === 0) {
+    const newSubjects: StudentSubjectEnrolment[] = [];
+    const seenCourseIds = new Set<string>();
+
+    for (const alloc of matchingAllocations) {
+      if (seenCourseIds.has(alloc.course_id)) continue;
+      seenCourseIds.add(alloc.course_id);
+      newSubjects.push({
+        course_id: alloc.course_id,
+        course_code: alloc.course_code,
+        subject_name: alloc.subject || alloc.course_name,
+        course_name: alloc.course_name,
+        category: alloc.subject_category || 'Core',
+        academic_year: updated.academic_year || alloc.academic_year || '2026-2027',
+        year_of_study: updated.year_of_study || alloc.year_of_study,
+        semester: updated.semester || alloc.semester,
+        section: updated.section || alloc.section || 'Section A',
+        status: 'Active',
+      });
+    }
+
+    for (const crs of effectiveCourses) {
+      if (seenCourseIds.has(crs.id)) continue;
+      seenCourseIds.add(crs.id);
+      newSubjects.push({
+        course_id: crs.id,
+        course_code: crs.course_code,
+        subject_name: crs.course_name,
+        course_name: crs.course_name,
+        category: 'Core',
+        academic_year: updated.academic_year || crs.academic_year || '2026-2027',
+        semester: updated.semester || crs.semester || crs.term,
+        section: updated.section || 'Section A',
+        status: 'Active',
+      });
+    }
+
+    if (newSubjects.length > 0) {
+      updated = {
+        ...updated,
+        course_id: newSubjects[0].course_id,
+        enrolled_subjects: newSubjects,
+        enrolled_course_ids: Array.from(
+          new Set(newSubjects.flatMap((s) => [s.course_id, s.course_code]).filter(Boolean))
+        ),
+      };
+    }
+  } else if (effectiveCourses.length > 0 || matchingAllocations.length > 0) {
+    // Ensure at least the primary course_id and enrolled_course_ids include the course's active subjects
+    const existingSubjs = [...(updated.enrolled_subjects || [])];
+    const enrolledIdSet = new Set<string>(updated.enrolled_course_ids || []);
+    for (const alloc of matchingAllocations) {
+      enrolledIdSet.add(alloc.course_id);
+      enrolledIdSet.add(alloc.course_code);
+      if (!existingSubjs.some((s) => s.course_id === alloc.course_id)) {
+        existingSubjs.push({
+          course_id: alloc.course_id,
+          course_code: alloc.course_code,
+          subject_name: alloc.subject || alloc.course_name,
+          course_name: alloc.course_name,
+          category: alloc.subject_category || 'Core',
+          academic_year: updated.academic_year || alloc.academic_year || '2026-2027',
+          year_of_study: updated.year_of_study || alloc.year_of_study,
+          semester: updated.semester || alloc.semester,
+          section: updated.section || alloc.section || 'Section A',
+          status: 'Active',
+        });
+      }
+    }
+    for (const crs of effectiveCourses) {
+      enrolledIdSet.add(crs.id);
+      enrolledIdSet.add(crs.course_code);
+    }
     updated = {
       ...updated,
-      course_id: resolved.course.id,
-      enrolled_course_ids: enrolledIds,
+      course_id: updated.course_id || existingSubjs[0]?.course_id || effectiveCourses[0]?.id,
+      enrolled_subjects: existingSubjs,
+      enrolled_course_ids: Array.from(enrolledIdSet),
     };
   }
 
@@ -1096,7 +1258,7 @@ export function validateCourseUpdateRequest(params: {
     }
 
     const duplicateCode = (existingCourses || []).find(
-      (c) => c.id !== targetId && c.course_code.trim().toUpperCase() === nextCode.toUpperCase()
+      (c) => c.id !== targetId && String(c.course_code ?? '').trim().toUpperCase() === nextCode.toUpperCase()
     );
     if (duplicateCode) {
       return {
@@ -1134,7 +1296,7 @@ export function validateCourseUpdateRequest(params: {
   }
 
   const duplicateProgCode = (existingPrograms || []).find(
-    (p) => p.id !== targetId && p.code.trim().toUpperCase() === nextProgCode.toUpperCase()
+    (p) => p.id !== targetId && String(p.code ?? '').trim().toUpperCase() === nextProgCode.toUpperCase()
   );
   if (duplicateProgCode) {
     return {
@@ -1331,11 +1493,13 @@ export function propagateCentralProgramUpdateAcrossERP(params: {
 
   const enrolledStudentIds = new Set<string>();
 
+  const prevProgNameLower = String(previousProgram?.name ?? '').toLowerCase();
+
   const synchronizedStudents = (students || []).map((stu) => {
     const isMatched =
       stu.program_id === updatedProgram.id ||
-      stu.program.toLowerCase() === previousProgram.name.toLowerCase() ||
-      (stu.course || '').toLowerCase() === previousProgram.name.toLowerCase();
+      String(stu.program ?? '').toLowerCase() === prevProgNameLower ||
+      String(stu.course ?? '').toLowerCase() === prevProgNameLower;
 
     if (!isMatched) return stu;
     enrolledStudentIds.add(stu.student_id);
@@ -1352,7 +1516,7 @@ export function propagateCentralProgramUpdateAcrossERP(params: {
   });
 
   const synchronizedAllocations = (classAllocations || []).map((alloc) => {
-    if (alloc.program.toLowerCase() !== previousProgram.name.toLowerCase()) {
+    if (String(alloc.program ?? '').toLowerCase() !== prevProgNameLower) {
       return alloc;
     }
     return {
@@ -1366,7 +1530,7 @@ export function propagateCentralProgramUpdateAcrossERP(params: {
 
   const synchronizedFeeInvoices = (feeInvoices || []).map((inv) => {
     if (
-      inv.program.toLowerCase() !== previousProgram.name.toLowerCase() &&
+      String(inv.program ?? '').toLowerCase() !== prevProgNameLower &&
       !enrolledStudentIds.has(inv.student_id)
     ) {
       return inv;
@@ -1380,7 +1544,7 @@ export function propagateCentralProgramUpdateAcrossERP(params: {
   const synchronizedApplicants = (applicants || []).map((app) => {
     if (
       app.program_id !== updatedProgram.id &&
-      app.program_applied.toLowerCase() !== previousProgram.name.toLowerCase()
+      String(app.program_applied ?? '').toLowerCase() !== prevProgNameLower
     ) {
       return app;
     }
@@ -1396,5 +1560,360 @@ export function propagateCentralProgramUpdateAcrossERP(params: {
     synchronizedAllocations,
     synchronizedFeeInvoices,
     synchronizedApplicants,
+  };
+}
+
+/**
+ * Central Student-Course-Allocation Synchronisation Engine.
+ * Executed whenever student data is bulk-uploaded, a single student is created,
+ * or an authorized user updates a student's course or central course record.
+ *
+ * Guarantees:
+ * 1. Every course present on any student record is registered in the central `programs`
+ *    and `courses` registries with a permanent unique `program_id` and `course_id`.
+ * 2. Every student record is linked by permanent `program_id` and `course_id`, with
+ *    `enrolled_subjects` and `enrolled_course_ids` synchronized to their current course.
+ * 3. Active `ClassAllocation` records are automatically linked by `program_id` and `course_id`
+ *    and provisioned for each active student cohort (Course + Academic Year + Year of Study +
+ *    Semester + Department + Section) so the Attendance module immediately reflects uploaded
+ *    and updated student courses without manual re-entry.
+ */
+export function synchronizeCentralCoursesAndAllocations(params: {
+  students: Student[];
+  programs: DegreeProgram[];
+  courses: Course[];
+  classAllocations: ClassAllocation[];
+  faculty?: FacultyMember[];
+}): {
+  programs: DegreeProgram[];
+  courses: Course[];
+  students: Student[];
+  classAllocations: ClassAllocation[];
+  newlyRegisteredPrograms: DegreeProgram[];
+  newlyRegisteredCourses: Course[];
+  newlyCreatedAllocations: ClassAllocation[];
+} {
+  const nextPrograms: DegreeProgram[] = (params.programs || []).map(enrichCentralProgramRecord);
+  const nextCourses: Course[] = (params.courses || []).map(enrichCentralCourseRecord);
+  const nextAllocations: ClassAllocation[] = [...(params.classAllocations || [])];
+  const facultyList = params.faculty || [];
+
+  const newlyRegisteredPrograms: DegreeProgram[] = [];
+  const newlyRegisteredCourses: Course[] = [];
+  const newlyCreatedAllocations: ClassAllocation[] = [];
+
+  const deriveYosLocal = (sem?: string, expYos?: string): string => {
+    if (expYos && expYos.trim()) {
+      const c = expYos.trim();
+      if (/^(1st|First|Year\s*1)/i.test(c)) return '1st Year';
+      if (/^(2nd|Second|Year\s*2)/i.test(c)) return '2nd Year';
+      if (/^(3rd|Third|Year\s*3)/i.test(c)) return '3rd Year';
+      if (/^(4th|Fourth|Year\s*4)/i.test(c)) return '4th Year';
+      return c;
+    }
+    const s = String(sem || '').trim();
+    if (/Semester\s*[78]|Senior|4th\s*Year/i.test(s)) return '4th Year';
+    if (/Semester\s*[56]|Junior|3rd\s*Year/i.test(s)) return '3rd Year';
+    if (/Semester\s*[34]|Sophomore|2nd\s*Year/i.test(s)) return '2nd Year';
+    return '1st Year';
+  };
+
+  // Step 1: Ensure every course referenced by any student exists in central `nextPrograms` and has at least one subject in `nextCourses`
+  for (const stu of params.students || []) {
+    const rawCourseText = String(stu.course || stu.program || '').trim();
+    if (!rawCourseText) continue;
+
+    const resolved = resolveCentralCourseOrProgram({
+      identifier: rawCourseText,
+      programs: nextPrograms,
+      courses: nextCourses,
+    });
+
+    let canonicalProgram: DegreeProgram | undefined;
+
+    if (resolved.matched && resolved.entityType === 'program' && resolved.program) {
+      canonicalProgram = resolved.program;
+    } else if (resolved.matched && resolved.entityType === 'course' && resolved.course) {
+      const matchedCrs = resolved.course;
+      canonicalProgram = nextPrograms.find(
+        (p) =>
+          p.id === matchedCrs.program_id ||
+          p.name.toLowerCase() === (matchedCrs.program || '').toLowerCase() ||
+          p.name.toLowerCase() === matchedCrs.course_name.toLowerCase()
+      );
+      if (!canonicalProgram) {
+        const slug = buildDeterministicCourseSlug(matchedCrs.course_name);
+        const newProg: DegreeProgram = enrichCentralProgramRecord({
+          id: matchedCrs.program_id || `prog-${slug}`,
+          code: matchedCrs.course_code,
+          name: matchedCrs.course_name,
+          degree_type: 'B.S.',
+          department: stu.department || matchedCrs.department || 'School of Computing',
+          academic_year: stu.academic_year || matchedCrs.academic_year || '2026-2027',
+          academic_structure: stu.academic_structure || matchedCrs.academic_structure || 'semester',
+          total_semesters: 8,
+          status: 'Active',
+          total_credits: 120,
+          tuition_per_credit: 1200,
+          head_of_department: 'Dr. Robert Vance',
+          enrolled_students_count: 1,
+        });
+        nextPrograms.push(newProg);
+        newlyRegisteredPrograms.push(newProg);
+        canonicalProgram = newProg;
+      }
+    } else {
+      // Auto-register the uploaded/updated course in the central registry so Attendance and all academic modules share it
+      const slug = buildDeterministicCourseSlug(rawCourseText);
+      const progId = `prog-${slug}`;
+      const existingById = nextPrograms.find((p) => p.id === progId);
+      if (existingById) {
+        canonicalProgram = existingById;
+      } else {
+        const code = buildDeterministicCourseCode(rawCourseText);
+        const dept = stu.department || 'School of Computing';
+        const deptFac =
+          facultyList.find((f) => f.department.toLowerCase() === dept.toLowerCase()) ||
+          facultyList[0];
+
+        const newProg: DegreeProgram = enrichCentralProgramRecord({
+          id: progId,
+          code,
+          name: rawCourseText,
+          degree_type: /^m\.?b\.?a/i.test(rawCourseText)
+            ? 'MBA'
+            : /^m\.?s/i.test(rawCourseText)
+            ? 'M.S.'
+            : /^b\.?com/i.test(rawCourseText)
+            ? 'B.Com'
+            : /^b\.?a/i.test(rawCourseText)
+            ? 'B.A.'
+            : 'B.S.',
+          department: dept,
+          academic_year: stu.academic_year || '2026-2027',
+          academic_structure: stu.academic_structure || 'semester',
+          total_semesters: 8,
+          status: 'Active',
+          total_credits: 120,
+          tuition_per_credit: 1200,
+          head_of_department: deptFac?.name || 'Dr. Robert Vance',
+          enrolled_students_count: 1,
+        });
+        nextPrograms.push(newProg);
+        newlyRegisteredPrograms.push(newProg);
+        canonicalProgram = newProg;
+      }
+    }
+
+    // Ensure at least one subject Course in `nextCourses` is linked to `canonicalProgram`
+    if (canonicalProgram) {
+      const hasSubjectForProg = nextCourses.some(
+        (c) =>
+          c.program_id === canonicalProgram!.id ||
+          (c.program && c.program.toLowerCase() === canonicalProgram!.name.toLowerCase()) ||
+          c.department.toLowerCase() === canonicalProgram!.department.toLowerCase()
+      );
+      if (!hasSubjectForProg) {
+        const slug = buildDeterministicCourseSlug(canonicalProgram.name);
+        const crsId = `crs-${slug}`;
+        const deptFac =
+          facultyList.find(
+            (f) => f.department.toLowerCase() === canonicalProgram!.department.toLowerCase()
+          ) || facultyList[0];
+        const newCrs: Course = enrichCentralCourseRecord({
+          id: crsId,
+          course_code: canonicalProgram.code,
+          course_name: `${canonicalProgram.name} Core Studio`,
+          department: canonicalProgram.department,
+          program_id: canonicalProgram.id,
+          program: canonicalProgram.name,
+          academic_year: canonicalProgram.academic_year || '2026-2027',
+          semester: stu.semester || 'Semester 1 (Freshman)',
+          status: 'Active',
+          credits: 4,
+          instructor: deptFac?.name || 'Dr. Robert Vance',
+          assigned_staff_id: deptFac?.faculty_id || 'FAC-1001',
+          owner_id: deptFac?.faculty_id || 'FAC-1001',
+          enrolled_count: 1,
+          max_capacity: 60,
+          schedule: 'Mon / Wed 10:00 - 11:30 AM',
+          room: 'Turing Hall 204',
+          term: stu.semester || 'Semester 1 (Freshman)',
+        });
+        nextCourses.push(newCrs);
+        newlyRegisteredCourses.push(newCrs);
+      }
+    }
+  }
+
+  // Step 2: Enrich existing classAllocations with permanent `program_id` from `nextPrograms`
+  for (let i = 0; i < nextAllocations.length; i++) {
+    const alloc = nextAllocations[i];
+    if (!alloc.program_id && alloc.program) {
+      const resolvedProg = resolveCentralCourseOrProgram({
+        identifier: alloc.program,
+        programs: nextPrograms,
+        courses: [],
+      });
+      if (resolvedProg.matched && resolvedProg.program) {
+        nextAllocations[i] = {
+          ...alloc,
+          program_id: resolvedProg.program.id,
+          program: resolvedProg.program.name,
+          department: alloc.department || resolvedProg.program.department,
+        };
+      }
+    }
+  }
+
+  // Step 3: For each active student cohort (Course + Academic Year + Year of Study + Semester + Section),
+  // ensure an active ClassAllocation exists so the uploaded/updated course and student cohort appear in Attendance
+  for (const rawStu of params.students || []) {
+    const linkedPreview = linkStudentToCentralCourseRegistry(
+      rawStu,
+      nextPrograms,
+      nextCourses,
+      nextAllocations
+    );
+    const progId = linkedPreview.program_id;
+    const progName = linkedPreview.program || linkedPreview.course || '';
+    if (!progName) continue;
+
+    const acadYear = linkedPreview.academic_year || '2026-2027';
+    const sem = linkedPreview.semester || 'Semester 1 (Freshman)';
+    const yos = deriveYosLocal(sem, linkedPreview.year_of_study);
+    const sec = linkedPreview.section || 'Section A';
+    const dept = linkedPreview.department || 'School of Computing';
+
+    const existingCohortAlloc = nextAllocations.find(
+      (a) =>
+        a.active !== false &&
+        ((progId && a.program_id === progId) ||
+          a.program.trim().toLowerCase() === progName.trim().toLowerCase()) &&
+        a.academic_year === acadYear &&
+        deriveYosLocal(a.semester, a.year_of_study) === yos &&
+        a.semester === sem &&
+        (a.section || 'Section A') === sec
+    );
+
+    if (!existingCohortAlloc) {
+      // Find a template allocation or subject course for this program or department
+      const templateAlloc =
+        nextAllocations.find(
+          (a) =>
+            a.active !== false &&
+            ((progId && a.program_id === progId) ||
+              a.program.trim().toLowerCase() === progName.trim().toLowerCase())
+        ) ||
+        nextAllocations.find(
+          (a) =>
+            a.active !== false &&
+            a.department.trim().toLowerCase() === dept.trim().toLowerCase()
+        );
+
+      const subjectCourse =
+        nextCourses.find(
+          (c) =>
+            (progId && c.program_id === progId) ||
+            (c.program && c.program.trim().toLowerCase() === progName.trim().toLowerCase()) ||
+            c.course_name.trim().toLowerCase() === progName.trim().toLowerCase()
+        ) ||
+        (templateAlloc
+          ? nextCourses.find((c) => c.id === templateAlloc.course_id)
+          : undefined) ||
+        nextCourses.find((c) => c.department.trim().toLowerCase() === dept.trim().toLowerCase()) ||
+        nextCourses[0];
+
+      const deptFac =
+        (templateAlloc
+          ? {
+              faculty_id: templateAlloc.professor_id,
+              name: templateAlloc.professor_name,
+            }
+          : undefined) ||
+        facultyList.find((f) => f.department.trim().toLowerCase() === dept.trim().toLowerCase()) ||
+        (subjectCourse?.assigned_staff_id
+          ? {
+              faculty_id: subjectCourse.assigned_staff_id,
+              name: subjectCourse.instructor || 'Dr. Robert Vance',
+            }
+          : {
+              faculty_id: 'FAC-1001',
+              name: 'Dr. Robert Vance',
+            });
+
+      const slug = buildDeterministicCourseSlug(`${progName}-${acadYear}-${sem}-${sec}`);
+      const newAlloc: ClassAllocation = {
+        id: `alloc-sync-${slug}`,
+        allocation_code: `ALLOC-SYNC-${String(nextAllocations.length + 1).padStart(3, '0')}`,
+        course_id: subjectCourse?.id || `crs-${buildDeterministicCourseSlug(progName)}`,
+        course_code: subjectCourse?.course_code || buildDeterministicCourseCode(progName),
+        course_name: subjectCourse?.course_name || progName,
+        subject: subjectCourse?.course_name || progName,
+        subject_category: 'Core',
+        department: dept,
+        program_id: progId,
+        program: progName,
+        year_of_study: yos,
+        semester: sem,
+        academic_structure: linkedPreview.academic_structure || 'semester',
+        section: sec,
+        academic_year: acadYear,
+        professor_id: deptFac.faculty_id,
+        professor_name: deptFac.name,
+        schedule: subjectCourse?.schedule || 'Mon / Wed 10:00 - 11:30 AM',
+        room: subjectCourse?.room || 'Turing Hall 204',
+        active: true,
+        updated_at: new Date().toISOString(),
+        updated_by: 'CENTRAL_COURSE_SYNC_ENGINE',
+      };
+      nextAllocations.push(newAlloc);
+      newlyCreatedAllocations.push(newAlloc);
+    }
+  }
+
+  // Step 4: Link all students against the synchronized programs, courses, and allocations
+  const synchronizedStudents = (params.students || []).map((stu) =>
+    linkStudentToCentralCourseRegistry(stu, nextPrograms, nextCourses, nextAllocations)
+  );
+
+  // Step 5: Recompute enrolled student counts on central programs and courses
+  const finalPrograms = nextPrograms.map((prog) => {
+    const enrolledCount = synchronizedStudents.filter(
+      (s) =>
+        s.program_id === prog.id ||
+        (s.program || '').trim().toLowerCase() === prog.name.trim().toLowerCase() ||
+        (s.course || '').trim().toLowerCase() === prog.name.trim().toLowerCase()
+    ).length;
+    return {
+      ...prog,
+      enrolled_students_count: enrolledCount,
+    };
+  });
+
+  const finalCourses = nextCourses.map((crs) => {
+    const enrolledCount = synchronizedStudents.filter(
+      (s) =>
+        s.course_id === crs.id ||
+        (s.enrolled_course_ids || []).includes(crs.id) ||
+        (s.enrolled_course_ids || []).includes(crs.course_code) ||
+        (s.enrolled_subjects || []).some(
+          (sub) => sub.course_id === crs.id || sub.course_code === crs.course_code
+        )
+    ).length;
+    return {
+      ...crs,
+      enrolled_count: enrolledCount,
+    };
+  });
+
+  return {
+    programs: finalPrograms,
+    courses: finalCourses,
+    students: synchronizedStudents,
+    classAllocations: nextAllocations,
+    newlyRegisteredPrograms,
+    newlyRegisteredCourses,
+    newlyCreatedAllocations,
   };
 }

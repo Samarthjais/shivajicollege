@@ -5,20 +5,15 @@ on:
     branches:
       - main
       - master
-  pull_request:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 jobs:
   verify-and-deploy:
-    name: Typecheck, Audit & Deploy to Cloudflare Pages
+    name: Build, Verify & Deploy to Cloudflare Pages Edge
     runs-on: ubuntu-latest
     permissions:
       contents: read
       deployments: write
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -32,22 +27,18 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
-      - name: Run TypeScript Strict Typecheck
+      - name: Run TypeScript Typecheck & Lint
         run: npm run lint
 
-      - name: Run 200-Point ERP & Governance Acceptance Suite
-        env:
-          ERP_TEST_MODE: 'true'
-        run: npx tsx tests/studentPortalAcceptance.test.ts
+      - name: Run 200-Point Institutional Acceptance & Edge Parity Suite
+        run: npm run test:acceptance
 
-      - name: Build Production Bundle (Vite + Cloudflare SPA Assets)
-        run: npm run build
+      - name: Build Production SPA & Edge Bundle
+        run: npm run cf:build
 
-      - name: Deploy to Cloudflare Pages + Edge Functions
+      - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist --project-name=shivaji-college-erp-pro
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

@@ -27,9 +27,32 @@ function sanitizeCurrencyForPDF(text: string): string {
   return text.replace(/₹/g, 'Rs. ');
 }
 
+/**
+ * Neutralizes CSV / Spreadsheet formula injection vectors (=, +, -, @, \t, \r)
+ * while preserving valid negative numbers (e.g. "-42.50") and clamping NaN/Infinity/null.
+ */
+export function sanitizeCSVCellValue(cell: unknown): string {
+  if (cell === null || cell === undefined) return '';
+  if (typeof cell === 'number') {
+    return Number.isFinite(cell) ? String(cell) : '0';
+  }
+  const str = String(cell);
+  if (!str) return '';
+  const trimmed = str.trimStart();
+  const startsWithFormulaTrigger =
+    trimmed.startsWith('=') ||
+    trimmed.startsWith('+') ||
+    trimmed.startsWith('@') ||
+    str.startsWith('\t') ||
+    str.startsWith('\r') ||
+    (trimmed.startsWith('-') && !/^-\d+(\.\d+)?$/.test(trimmed));
+
+  return startsWithFormulaTrigger ? `'${str}` : str;
+}
+
 export function exportReportToCSV({ filename, headers, rows }: CSVExportOptions): void {
   const escapeCSVCell = (cell: string | number | null | undefined): string => {
-    const str = cell === null || cell === undefined ? '' : String(cell);
+    const str = sanitizeCSVCellValue(cell);
     if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return `"${str.replace(/"/g, '""')}"`;
     }
@@ -38,7 +61,7 @@ export function exportReportToCSV({ filename, headers, rows }: CSVExportOptions)
 
   const csvLines = [
     headers.map(escapeCSVCell).join(','),
-    ...rows.map((row) => row.map(escapeCSVCell).join(',')),
+    ...rows.map((row) => (Array.isArray(row) ? row : []).map(escapeCSVCell).join(',')),
   ];
 
   // Include UTF-8 BOM so Microsoft Excel renders ₹ and Unicode characters cleanly

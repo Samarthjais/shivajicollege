@@ -72,16 +72,13 @@ export function deriveAcademicStructure(
   return 'semester';
 }
 
-export function deriveVerifiedStudentSubjects(student: Partial<Student>): StudentSubjectEnrolment[] {
-  if (Array.isArray(student.enrolled_subjects) && student.enrolled_subjects.length > 0) {
-    return student.enrolled_subjects;
-  }
-  const prog = String(student.program || student.course || '').toLowerCase();
+export function deriveDefaultSubjectsForProgramText(student: Partial<Student>): StudentSubjectEnrolment[] {
+  const prog = String(student.course || student.program || '').toLowerCase();
   const dept = String(student.department || '').toLowerCase();
   const sem = String(student.semester || '').toLowerCase();
   const subjects: StudentSubjectEnrolment[] = [];
 
-  if (prog.includes('computer science') || prog.includes('b.sc') || dept.includes('computing')) {
+  if (prog.includes('computer science') || prog.includes('b.sc') || (dept.includes('computing') && !prog)) {
     if (prog.includes('data science') || sem.includes('graduate') || sem.includes('semester 2')) {
       subjects.push(
         {
@@ -113,25 +110,51 @@ export function deriveVerifiedStudentSubjects(student: Partial<Student>): Studen
         }
       );
     }
-  } else if (prog.includes('electrical') || prog.includes('engineering') || dept.includes('engineering')) {
+  } else if (prog.includes('electrical') || prog.includes('engineering')) {
     subjects.push({
       course_id: 'crs-3',
       course_code: 'ECE-210',
       subject_name: 'Digital Circuits & Embedded Microcontrollers',
       category: 'Core',
     });
-  } else if (prog.includes('biotech') || dept.includes('life sciences')) {
+  } else if (prog.includes('biotech') || prog.includes('life sciences') || prog.includes('computational biology')) {
     subjects.push({
       course_id: 'crs-4',
       course_code: 'BIO-320',
       subject_name: 'CRISPR Genome Editing & Molecular Biology',
       category: 'Core',
     });
-  } else if (prog.includes('mba') || prog.includes('b.com') || prog.includes('commerce') || dept.includes('management') || dept.includes('commerce')) {
+  } else if (prog.includes('mba') || prog.includes('b.com') || prog.includes('commerce') || prog.includes('economics') || prog.includes('management')) {
     subjects.push({
       course_id: 'crs-5',
       course_code: 'MGT-505',
       subject_name: 'Venture Capital Finance & Scaled Strategy',
+      category: 'Core',
+    });
+  } else if (prog.includes('data science') || prog.includes('machine learning')) {
+    subjects.push({
+      course_id: 'crs-2',
+      course_code: 'CS-480',
+      subject_name: 'Deep Neural Networks & Transformer Models',
+      category: 'Core',
+    });
+  } else if (prog) {
+    const slug = prog
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'general';
+    const rawTitle = String(student.course || student.program || 'Course').trim();
+    subjects.push({
+      course_id: student.course_id || `crs-${slug}`,
+      course_code: rawTitle
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w.slice(0, 3).toUpperCase())
+        .join('-') || 'CRS-101',
+      subject_name: `${rawTitle} Core Studio`,
+      course_name: `${rawTitle} Core Studio`,
       category: 'Core',
     });
   } else {
@@ -144,6 +167,26 @@ export function deriveVerifiedStudentSubjects(student: Partial<Student>): Studen
   }
 
   return subjects;
+}
+
+export function deriveVerifiedStudentSubjects(student: Partial<Student>): StudentSubjectEnrolment[] {
+  const defaultForCurrentCourse = deriveDefaultSubjectsForProgramText(student);
+  if (Array.isArray(student.enrolled_subjects) && student.enrolled_subjects.length > 0) {
+    // Check if existing enrolled_subjects already align with the student's current course
+    const existingIds = new Set(
+      student.enrolled_subjects.flatMap((s) => [s.course_id, s.course_code]).filter(Boolean)
+    );
+    const hasCurrentCourseDefault = defaultForCurrentCourse.some(
+      (d) => existingIds.has(d.course_id) || existingIds.has(d.course_code)
+    );
+    if (hasCurrentCourseDefault) {
+      return student.enrolled_subjects;
+    }
+    // If the student's course was changed to a different course whose subjects are not in enrolled_subjects,
+    // return the subjects for their current course so Attendance immediately reflects the updated course.
+    return defaultForCurrentCourse;
+  }
+  return defaultForCurrentCourse;
 }
 
 /**
@@ -197,17 +240,14 @@ export function enrichAuthoritativeStudentRecord(student: Student, _courses?: Co
   );
   const enrolledSubjects = deriveVerifiedStudentSubjects({
     ...student,
-    program: student.program || courseName,
+    program: courseName || student.program,
     course: courseName,
   });
-  const enrolledCourseIds =
-    Array.isArray(student.enrolled_course_ids) && student.enrolled_course_ids.length > 0
-      ? student.enrolled_course_ids
-      : Array.from(
-          new Set(
-            enrolledSubjects.flatMap((sub) => [sub.course_id, sub.course_code]).filter(Boolean)
-          )
-        );
+  const enrolledCourseIds = Array.from(
+    new Set(
+      enrolledSubjects.flatMap((sub) => [sub.course_id, sub.course_code]).filter(Boolean)
+    )
+  );
 
   const photoApprovalStatus =
     student.photo_approval_status ||
@@ -219,7 +259,7 @@ export function enrichAuthoritativeStudentRecord(student: Student, _courses?: Co
     registration_number: registrationNumber,
     section,
     course: courseName,
-    program: student.program || courseName,
+    program: courseName || student.program,
     academic_year: academicYear,
     year_of_study: yearOfStudy,
     academic_structure: academicStructure,
@@ -537,19 +577,29 @@ export interface DependentAttendanceSubjectOption {
   academic_structure: AcademicStructureMode;
 }
 
+export interface DependentAttendanceCourseOption {
+  programId: string;
+  programName: string;
+  department: string;
+}
+
 export interface DependentAttendanceCascadeResult {
   assignedAllocations: ClassAllocation[];
+  courseOptions: DependentAttendanceCourseOption[];
   academicYears: string[];
   programs: string[];
   yearsOfStudy: string[];
   semesters: string[];
+  departments: string[];
   sections: string[];
   subjects: DependentAttendanceSubjectOption[];
   options: {
+    courseOptions: DependentAttendanceCourseOption[];
     academicYears: string[];
     programs: string[];
     yearsOfStudy: string[];
     semesters: string[];
+    departments: string[];
     sections: string[];
     subjects: DependentAttendanceSubjectOption[];
   };
@@ -558,11 +608,17 @@ export interface DependentAttendanceCascadeResult {
 }
 
 /**
- * Computes the 7-level dependent filter cascade in strict order:
- * 1. Academic Year -> 2. Course / Programme -> 3. Year of Study -> 4. Semester
- * -> 5. Section / Class -> 6. Subject -> 7. Attendance Date
+ * Computes the 8-level dependent filter cascade from the central course & faculty allocation source:
+ * - Course (with permanent unique programId + canonical course name)
+ * - Academic Year
+ * - Year of Study
+ * - Semester
+ * - Department
+ * - Section / Class
+ * - Subject
+ * - Attendance Date
  * Only options valid for the actor's assigned classes are included, and changing
- * any parent filter automatically resolves valid dependent options.
+ * any filter automatically resolves valid dependent options.
  */
 export function computeDependentAttendanceFilterCascade(
   paramsOrAllocations:
@@ -611,25 +667,87 @@ export function computeDependentAttendanceFilterCascade(
     }
   }
 
-  // Level 1: Academic Year
-  const academicYears = Array.from(new Set(assignedAllocations.map((a) => a.academic_year)));
-  const academicYear =
-    selection.academicYear && academicYears.includes(selection.academicYear)
+  // Build central course options available across the actor's assigned allocations
+  const allProgramsMap = new Map<string, DependentAttendanceCourseOption>();
+  for (const a of assignedAllocations) {
+    const progName = a.program;
+    if (!progName) continue;
+    const slug = progName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36);
+    const progId = a.program_id || `prog-${slug}`;
+    if (!allProgramsMap.has(progName)) {
+      allProgramsMap.set(progName, {
+        programId: progId,
+        programName: progName,
+        department: a.department || 'School of Computing',
+      });
+    }
+  }
+  const courseOptions = Array.from(allProgramsMap.values());
+
+  // Resolve Academic Year & Course harmoniously (supports both Course-first and Academic-Year-first selection)
+  const allAcademicYears = Array.from(new Set(assignedAllocations.map((a) => a.academic_year)));
+  let academicYear =
+    selection.academicYear && allAcademicYears.includes(selection.academicYear)
       ? selection.academicYear
-      : academicYears[0] || '';
+      : allAcademicYears[0] || '';
+
+  // If the user explicitly selected a Course (by program name or programId) that exists in another academic year,
+  // automatically align academicYear so selecting any Course from the Course filter always succeeds
+  const requestedProgram = selection.program || '';
+  const requestedProgramId = selection.programId || '';
+  if (requestedProgram || requestedProgramId) {
+    const matchingCourseAllocs = assignedAllocations.filter(
+      (a) =>
+        (requestedProgram && a.program === requestedProgram) ||
+        (requestedProgramId && a.program_id === requestedProgramId)
+    );
+    if (
+      matchingCourseAllocs.length > 0 &&
+      !matchingCourseAllocs.some((a) => a.academic_year === academicYear)
+    ) {
+      academicYear = matchingCourseAllocs[0].academic_year;
+    }
+  }
 
   const byAcademicYear = assignedAllocations.filter((a) => a.academic_year === academicYear);
 
-  // Level 2: Course / Programme
-  const programs = Array.from(new Set(byAcademicYear.map((a) => a.program)));
-  const program =
-    selection.program && programs.includes(selection.program)
-      ? selection.program
-      : programs[0] || '';
+  // Course / Programme options (include all assigned courses so professor can switch Course directly)
+  const programsInYear = Array.from(new Set(byAcademicYear.map((a) => a.program)));
+  const allAssignedPrograms = Array.from(new Set(assignedAllocations.map((a) => a.program)));
+  const programs = allAssignedPrograms.length > 0 ? allAssignedPrograms : programsInYear;
+
+  let program = '';
+  if (requestedProgramId) {
+    const byIdMatch = byAcademicYear.find((a) => a.program_id === requestedProgramId) ||
+      assignedAllocations.find((a) => a.program_id === requestedProgramId);
+    if (byIdMatch) {
+      program = byIdMatch.program;
+    }
+  }
+  if (!program) {
+    program =
+      requestedProgram && programs.includes(requestedProgram)
+        ? requestedProgram
+        : programsInYear[0] || programs[0] || '';
+  }
 
   const byProgram = byAcademicYear.filter((a) => a.program === program);
+  const academicYears = Array.from(
+    new Set(
+      assignedAllocations
+        .filter((a) => !program || a.program === program)
+        .map((a) => a.academic_year)
+    )
+  );
+  if (academicYears.length === 0 && allAcademicYears.length > 0) {
+    academicYears.push(...allAcademicYears);
+  }
 
-  // Level 3: Year of Study (strictly separate from Academic Year)
+  // Year of Study (strictly separate from Academic Year)
   const yearsOfStudy = Array.from(
     new Set(byProgram.map((a) => a.year_of_study || deriveYearOfStudy(a.semester)))
   );
@@ -642,7 +760,7 @@ export function computeDependentAttendanceFilterCascade(
     (a) => (a.year_of_study || deriveYearOfStudy(a.semester)) === yearOfStudy
   );
 
-  // Level 4: Semester (handles both semester-based and annual-mode programmes)
+  // Semester (handles both semester-based and annual-mode programmes)
   const semesters = Array.from(new Set(byYearOfStudy.map((a) => a.semester)));
   const semester =
     selection.semester && semesters.includes(selection.semester)
@@ -651,16 +769,29 @@ export function computeDependentAttendanceFilterCascade(
 
   const bySemester = byYearOfStudy.filter((a) => a.semester === semester);
 
-  // Level 5: Section / Class
-  const sections = Array.from(new Set(bySemester.map((a) => a.section)));
+  // Department (automatically scoped from central course & allocation records)
+  const departments = Array.from(
+    new Set(bySemester.map((a) => a.department).filter(Boolean))
+  );
+  const department =
+    selection.department && departments.includes(selection.department)
+      ? selection.department
+      : departments[0] || byProgram[0]?.department || '';
+
+  const byDepartment = department
+    ? bySemester.filter((a) => !a.department || a.department === department)
+    : bySemester;
+
+  // Section / Class
+  const sections = Array.from(new Set(byDepartment.map((a) => a.section)));
   const section =
     selection.section && sections.includes(selection.section)
       ? selection.section
       : sections[0] || '';
 
-  const bySection = bySemester.filter((a) => a.section === section);
+  const bySection = byDepartment.filter((a) => a.section === section);
 
-  // Level 6: Subject
+  // Subject
   const subjects: DependentAttendanceSubjectOption[] = bySection.map((a) => {
     const subjTitle = a.subject || a.course_name;
     const cat = a.subject_category || 'Core';
@@ -693,7 +824,7 @@ export function computeDependentAttendanceFilterCascade(
 
   const subjectId = matchedSubjectObj?.course_id || '';
 
-  // Level 7: Attendance Date
+  // Attendance Date
   const attendanceDate = selection.attendanceDate || serverDateIST;
 
   const matchedAllocation =
@@ -704,29 +835,40 @@ export function computeDependentAttendanceFilterCascade(
         a.id === matchedSubjectObj?.allocation_id
     ) || null;
 
+  const resolvedProgramId =
+    matchedAllocation?.program_id ||
+    courseOptions.find((c) => c.programName === program)?.programId ||
+    '';
+
   const options = {
+    courseOptions,
     academicYears,
     programs,
     yearsOfStudy,
     semesters,
+    departments,
     sections,
     subjects,
   };
 
   return {
     assignedAllocations,
+    courseOptions,
     academicYears,
     programs,
     yearsOfStudy,
     semesters,
+    departments,
     sections,
     subjects,
     options,
     resolvedSelection: {
       academicYear,
+      programId: resolvedProgramId,
       program,
       yearOfStudy,
       semester,
+      department,
       section,
       subjectId,
       courseId: subjectId,
@@ -737,9 +879,9 @@ export function computeDependentAttendanceFilterCascade(
 }
 
 /**
- * Checks whether a single Student record matches all 6 academic dimensions of a ClassAllocation.
- * Uses official student_id and verified enrolment fields (academic_year, program/course,
- * year_of_study, semester, section, and subject enrolment).
+ * Checks whether a single Student record matches all academic dimensions of a ClassAllocation.
+ * Uses permanent unique student_id and program_id / course_id alongside verified cohort dimensions
+ * (academic_year, program/course, year_of_study, semester, department, section, and subject enrolment).
  */
 export function doesStudentMatchAttendanceAllocation(
   rawStudent: Student,
@@ -750,7 +892,12 @@ export function doesStudentMatchAttendanceAllocation(
 
   // Must have valid official student_id and active enrollment status
   if (!student.student_id || !student.student_id.trim()) return false;
-  if (student.status && student.status !== 'Enrolled' && student.status !== 'Probation') {
+  if (
+    student.status &&
+    student.status !== 'Enrolled' &&
+    student.status !== 'Probation' &&
+    (student.status as string) !== 'Active'
+  ) {
     return false;
   }
   if (
@@ -763,11 +910,17 @@ export function doesStudentMatchAttendanceAllocation(
   // 1. Academic Year match
   if (student.academic_year !== normAlloc.academic_year) return false;
 
-  // 2. Course / Programme match
-  const stuProgram = (student.program || student.course || '').trim().toLowerCase();
+  // 2. Course / Programme match (by permanent program_id or canonical course/program name)
   const stuCourse = (student.course || student.program || '').trim().toLowerCase();
+  const stuProgram = (student.program || student.course || '').trim().toLowerCase();
   const allocProgram = normAlloc.program.trim().toLowerCase();
-  if (stuProgram !== allocProgram && stuCourse !== allocProgram) return false;
+
+  const matchesByProgramId =
+    Boolean(student.program_id && normAlloc.program_id && student.program_id === normAlloc.program_id) &&
+    (stuCourse === allocProgram || stuProgram === allocProgram);
+  const matchesByProgramName = stuCourse === allocProgram || stuProgram === allocProgram;
+
+  if (!matchesByProgramId && !matchesByProgramName) return false;
 
   // 3. Year of Study match (strictly distinct from Academic Year)
   const stuYearOfStudy = student.year_of_study || deriveYearOfStudy(student.semester);
@@ -1002,9 +1155,11 @@ export function validateAttendanceFilterSelection(params: {
   if (actorRole === 'faculty' || actorRole === 'hod') {
     const hasExplicitFilter = Boolean(
       selection.academicYear ||
+        selection.programId ||
         selection.program ||
         selection.yearOfStudy ||
         selection.semester ||
+        selection.department ||
         selection.section ||
         requestedSubjectId
     );
@@ -1012,23 +1167,25 @@ export function validateAttendanceFilterSelection(params: {
     if (hasExplicitFilter) {
       const matchingRequestedAllocs = normAllocs.filter((a) => {
         const matchYear = !selection.academicYear || a.academic_year === selection.academicYear;
+        const matchProgId = !selection.programId || a.program_id === selection.programId;
         const matchProg = !selection.program || a.program === selection.program;
         const matchYos = !selection.yearOfStudy || a.year_of_study === selection.yearOfStudy;
         const matchSem = !selection.semester || a.semester === selection.semester;
+        const matchDept = !selection.department || a.department === selection.department;
         const matchSec = !selection.section || a.section === selection.section;
         const matchSub =
           !requestedSubjectId ||
           a.course_id === requestedSubjectId ||
           a.course_code === requestedSubjectId ||
           a.id === requestedSubjectId;
-        return matchYear && matchProg && matchYos && matchSem && matchSec && matchSub;
+        return matchYear && matchProgId && matchProg && matchYos && matchSem && matchDept && matchSec && matchSub;
       });
 
       if (matchingRequestedAllocs.length === 0) {
         return {
           authorized: false,
           status: 404,
-          error: 'No active class allocation matches the requested Academic Year, Programme, Year of Study, Semester, Section, and Subject filters.',
+          error: 'No active class allocation matches the requested Course, Academic Year, Year of Study, Semester, Department, Section, and Subject filters.',
         };
       }
 

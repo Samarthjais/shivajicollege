@@ -11,6 +11,7 @@ import {
   calculateVerifiedStudentAttendance,
   calculateVerifiedTranscriptMetrics,
 } from '../../services/studentPortalGovernance';
+import { SemesterAttendanceSummaryWidget } from './SemesterAttendanceSummaryWidget';
 import {
   GraduationCap,
   Users,
@@ -81,6 +82,9 @@ export const DashboardView: React.FC = () => {
     studentAssignments,
     submitStudentAssignment,
     updateStudentProfile,
+    changeOwnStudentPassword,
+    studentLoginAccounts,
+    logout,
   } = useERP();
 
   // Student Self-Profile Contact Edit Modal State (Permitted fields only)
@@ -89,6 +93,15 @@ export const DashboardView: React.FC = () => {
   const [selfAddress, setSelfAddress] = useState('');
   const [selfBio, setSelfBio] = useState('');
   const [selfGuardianPhone, setSelfGuardianPhone] = useState('');
+
+  // Student Self-Service Password Change Modal State
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
+  const [passwordChangeError, setPasswordChangeError] = useState('');
+  const [passwordChangeSuccess, setPasswordChangeSuccess] = useState('');
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
 
   // Interactive filter state for University of Delhi Academic Calendar & Exam Schedule
   const [calendarFilter, setCalendarFilter] = useState<'all' | DeadlineCategory>('all');
@@ -149,16 +162,18 @@ export const DashboardView: React.FC = () => {
   const [formDepartment, setFormDepartment] = useState('All Departments');
   const [formVenue, setFormVenue] = useState('Main Examination Block, Shivaji College');
 
-  const highDemandCourses = courses.filter((c) => c.enrolled_count / c.max_capacity >= 0.8);
+  const highDemandCourses = (courses || []).filter(
+    (c) => Number(c.enrolled_count || 0) / Math.max(1, Number(c.max_capacity || 1)) >= 0.8
+  );
 
-  const pendingApplicants = applicants.filter(
+  const pendingApplicants = (applicants || []).filter(
     (a) => a.status === 'Applied' || a.status === 'Under Review' || a.status === 'Accepted'
   );
 
   // Live Overdue / Pending Fee Invoices & <75% Attendance Shortage Auto-Alerts
   const overdueOrPendingInvoices = useMemo(() => {
-    return feeInvoices.filter((inv) => {
-      if (inv.status === 'Paid' || inv.status === 'Cancelled' || inv.outstanding_amount <= 0) return false;
+    return (feeInvoices || []).filter((inv) => {
+      if (inv.status === 'Paid' || inv.status === 'Cancelled' || Number(inv.outstanding_amount || 0) <= 0) return false;
       if (currentRole === 'student') {
         return (
           inv.student_id === currentStudent?.id ||
@@ -171,28 +186,29 @@ export const DashboardView: React.FC = () => {
   }, [feeInvoices, currentRole, currentStudent]);
 
   const attendanceShortageStudents = useMemo(() => {
-    return students.filter((s) => (s.attendance_rate ?? 95) < 75);
+    return (students || []).filter((s) => (s.attendance_rate ?? 95) < 75);
   }, [students]);
 
   const filteredDeadlines = useMemo(() => {
-    return academicDeadlines
+    return (academicDeadlines || [])
       .filter((dl) => {
+        if (!dl || typeof dl !== 'object') return false;
         if (currentRole === 'accounts' && dl.category !== 'fee' && dl.category !== 'circular') {
           return false;
         }
         if (calendarFilter !== 'all' && dl.category !== calendarFilter) return false;
-        if (calendarSearch.trim()) {
-          const q = calendarSearch.toLowerCase();
+        if ((calendarSearch || '').trim()) {
+          const q = calendarSearch.trim().toLowerCase();
           return (
-            dl.title.toLowerCase().includes(q) ||
-            dl.description.toLowerCase().includes(q) ||
-            dl.reference_code.toLowerCase().includes(q) ||
-            dl.department.toLowerCase().includes(q)
+            String(dl.title ?? '').toLowerCase().includes(q) ||
+            String(dl.description ?? '').toLowerCase().includes(q) ||
+            String(dl.reference_code ?? '').toLowerCase().includes(q) ||
+            String(dl.department ?? '').toLowerCase().includes(q)
           );
         }
         return true;
       })
-      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+      .sort((a, b) => String(a.due_date ?? '').localeCompare(String(b.due_date ?? '')));
   }, [academicDeadlines, calendarFilter, calendarSearch, currentRole]);
 
   const computeDaysDiff = (dateStr: string) => {
@@ -338,29 +354,57 @@ export const DashboardView: React.FC = () => {
   const myPendingDuesTotal = useMemo(() => {
     return myStudentInvoices
       .filter((i) => i.status !== 'Paid' && i.status !== 'Verified / Paid' && i.status !== 'Cancelled')
-      .reduce((acc, i) => acc + i.outstanding_amount, 0);
+      .reduce((acc, i) => acc + (Number.isFinite(Number(i.outstanding_amount)) ? Number(i.outstanding_amount) : 0), 0);
   }, [myStudentInvoices]);
 
   // STRICT STUDENT SELF-SERVICE PORTAL DESK (Hides all staff/institutional functions & other students' data)
+  if (currentRole === 'student' && !currentStudent) {
+    return (
+      <div className="p-6 max-w-2xl mx-auto mt-12 bg-white rounded-xl border border-[#E6E1DA] shadow-xs space-y-4 text-center">
+        <div className="text-[11px] font-mono uppercase tracking-widest text-[#9E1B34] font-semibold">
+          Shivaji College · Official Student Portal
+        </div>
+        <h2 className="text-xl font-serif font-bold text-[#141413]">
+          Official Student Credentials Required
+        </h2>
+        <p className="text-xs text-[#635E56] max-w-md mx-auto">
+          Demo student accounts have been removed. Please sign in using your officially provisioned University Student ID, Email &amp; Password, or Firebase Authentication.
+        </p>
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={logout}
+            className="px-5 py-2.5 rounded-lg bg-[#9E1B34] hover:bg-[#821429] text-white font-bold text-xs cursor-pointer transition-colors"
+          >
+            Return to Student Login Gateway
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (currentRole === 'student' && currentStudent) {
     const readerKey = currentStudent.student_id;
-    const studentCirculars = principalCirculars.filter(
+    const studentCirculars = (principalCirculars || []).filter(
       (c) => c.target_audience === 'All Campus' || c.target_audience === 'Students Only'
     );
-    const verifiedAttendancePct =
+    const rawVerifiedPct =
       myVerifiedAttendanceSummary.totalSessions > 0
         ? myVerifiedAttendanceSummary.overallPercentage
         : currentStudent.attendance_rate ?? 95;
-    const officialCgpa =
+    const verifiedAttendancePct = Number.isFinite(Number(rawVerifiedPct)) ? Number(rawVerifiedPct) : 95;
+    const rawCgpa =
       myTranscriptMetrics.publishedGrades.length > 0
         ? myTranscriptMetrics.cgpa
         : currentStudent.gpa;
-    const officialSgpa =
+    const officialCgpa = Number.isFinite(Number(rawCgpa)) ? Number(rawCgpa) : 0;
+    const rawSgpa =
       myTranscriptMetrics.publishedGrades.length > 0
         ? myTranscriptMetrics.sgpa
         : currentStudent.gpa;
+    const officialSgpa = Number.isFinite(Number(rawSgpa)) ? Number(rawSgpa) : 0;
     const defaultAvatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-      currentStudent.name
+      currentStudent.name || 'Student'
     )}&background=9E1B34&color=ffffff&size=256`;
 
     return (
@@ -445,6 +489,21 @@ export const DashboardView: React.FC = () => {
             >
               <CreditCard className="w-3.5 h-3.5" />
               <span>Fee Status &amp; Payment</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentPasswordInput('');
+                setNewPasswordInput('');
+                setConfirmNewPasswordInput('');
+                setPasswordChangeError('');
+                setPasswordChangeSuccess('');
+                setShowChangePasswordModal(true);
+              }}
+              className="px-3.5 py-2 rounded-lg bg-[#24191D] hover:bg-[#322228] text-white border border-[#3A272E] text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Change Password</span>
             </button>
           </div>
         </div>
@@ -555,6 +614,9 @@ export const DashboardView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Real-Time Current Semester Attendance Summary Widget (Mock Data Service + Live Progress Bar) */}
+        <SemesterAttendanceSummaryWidget mode="student" />
 
         {/* Main 2-Column Student Grid: Left = My Grades & Attendance (7 cols), Right = My Fee Invoices & Principal Circulars (5 cols) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -789,21 +851,37 @@ export const DashboardView: React.FC = () => {
                     Synced from bulk-uploaded Registrar database · Academic fields locked
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelfPhone(currentStudent.phone || '');
-                    setSelfAddress(currentStudent.address || currentStudent.dorm_room || '');
-                    setSelfBio(currentStudent.bio || '');
-                    setSelfGuardianPhone(
-                      currentStudent.guardian_phone || currentStudent.emergency_contact?.phone || ''
-                    );
-                    setShowSelfEditModal(true);
-                  }}
-                  className="px-2.5 py-1 rounded bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#9E1B34] text-xs font-bold cursor-pointer"
-                >
-                  Edit Contact Info
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCurrentPasswordInput('');
+                      setNewPasswordInput('');
+                      setConfirmNewPasswordInput('');
+                      setPasswordChangeError('');
+                      setPasswordChangeSuccess('');
+                      setShowChangePasswordModal(true);
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#141413] text-xs font-bold cursor-pointer"
+                  >
+                    Change Password
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelfPhone(currentStudent.phone || '');
+                      setSelfAddress(currentStudent.address || currentStudent.dorm_room || '');
+                      setSelfBio(currentStudent.bio || '');
+                      setSelfGuardianPhone(
+                        currentStudent.guardian_phone || currentStudent.emergency_contact?.phone || ''
+                      );
+                      setShowSelfEditModal(true);
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#FAF8F5] hover:bg-[#F3EFEA] border border-[#E6E1DA] text-[#9E1B34] text-xs font-bold cursor-pointer"
+                  >
+                    Edit Contact Info
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 text-xs">
@@ -1086,6 +1164,132 @@ export const DashboardView: React.FC = () => {
                     className="px-4 py-1.5 rounded-lg bg-[#9E1B34] text-white text-xs font-bold cursor-pointer"
                   >
                     Save Permitted Fields
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Student Self-Service Change Password Modal */}
+        {showChangePasswordModal && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-[#E6E1DA] max-w-md w-full p-5 shadow-xl space-y-4">
+              <div className="flex items-center justify-between border-b border-[#E6E1DA] pb-3">
+                <div>
+                  <h4 className="font-serif font-bold text-[#141413]">Change Student Account Password</h4>
+                  <p className="text-[11px] text-[#635E56]">
+                    Student ID: <span className="font-mono font-bold text-[#141413]">{currentStudent.student_id}</span> · Verified via PBKDF2-SHA256 &amp; Firebase Auth
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowChangePasswordModal(false)}
+                  className="p-1 text-[#635E56] hover:text-[#141413] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {passwordChangeError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                  <span>{passwordChangeError}</span>
+                </div>
+              )}
+
+              {passwordChangeSuccess && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <span>{passwordChangeSuccess}</span>
+                </div>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setPasswordChangeError('');
+                  setPasswordChangeSuccess('');
+
+                  if (!currentPasswordInput) {
+                    setPasswordChangeError('Please enter your current password.');
+                    return;
+                  }
+                  if (newPasswordInput.length < 8) {
+                    setPasswordChangeError('New password must be at least 8 characters long.');
+                    return;
+                  }
+                  if (newPasswordInput !== confirmNewPasswordInput) {
+                    setPasswordChangeError('New password and confirmation do not match.');
+                    return;
+                  }
+
+                  setIsChangingPassword(true);
+                  try {
+                    const res = await changeOwnStudentPassword({
+                      currentPassword: currentPasswordInput,
+                      newPassword: newPasswordInput,
+                    });
+                    if (!res.success) {
+                      setPasswordChangeError(res.error || 'Failed to update password.');
+                    } else {
+                      setPasswordChangeSuccess(
+                        'Your student account password has been updated and synchronized with Firebase Authentication.'
+                      );
+                      setCurrentPasswordInput('');
+                      setNewPasswordInput('');
+                      setConfirmNewPasswordInput('');
+                    }
+                  } finally {
+                    setIsChangingPassword(false);
+                  }
+                }}
+                className="space-y-3 text-xs"
+              >
+                <div>
+                  <label className="block font-bold text-[#141413] mb-1">Current Password</label>
+                  <input
+                    type="password"
+                    value={currentPasswordInput}
+                    onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                    placeholder="Enter current account password"
+                    className="w-full h-9 px-3 rounded-lg border border-[#E6E1DA] font-mono text-[#141413]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#141413] mb-1">New Password (min 8 chars, letter + number)</label>
+                  <input
+                    type="password"
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    placeholder="Create a strong new password"
+                    className="w-full h-9 px-3 rounded-lg border border-[#E6E1DA] font-mono text-[#141413]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#141413] mb-1">Confirm New Password</label>
+                  <input
+                    type="password"
+                    value={confirmNewPasswordInput}
+                    onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                    placeholder="Re-enter new password"
+                    className="w-full h-9 px-3 rounded-lg border border-[#E6E1DA] font-mono text-[#141413]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowChangePasswordModal(false)}
+                    className="px-3 py-1.5 rounded-lg border border-[#E6E1DA] text-xs font-semibold cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isChangingPassword}
+                    className="px-4 py-1.5 rounded-lg bg-[#9E1B34] hover:bg-[#821429] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {isChangingPassword ? 'Updating...' : 'Update Password'}
                   </button>
                 </div>
               </form>
@@ -1415,6 +1619,9 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Real-Time Current Semester Attendance Summary Widget (Mock Data Service + Live Progress Bar) */}
+      <SemesterAttendanceSummaryWidget mode="staff" />
 
       {/* INDIVIDUAL STAFF WORK VISIBILITY & EDITING PANEL (RBAC + Owner/Assignee Enforcement) */}
       <div className="bg-white rounded-xl border border-[#E6E1DA] shadow-2xs overflow-hidden">
